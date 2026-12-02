@@ -87,3 +87,6 @@ core-contracts/.cache
 
 # Generated files from templates
 core-contracts/contracts/output
+
+# Juice net local-only state and raw diagnostics
+/artifacts/

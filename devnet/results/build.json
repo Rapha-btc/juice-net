@@ -1,0 +1,45 @@
+{
+  "upstream": "https://github.com/hirosystems/stacks-subnets",
+  "release": "v0.8.1",
+  "source_commit": "212b9af366a607836f1c0d54ec77bb325aecb01f",
+  "current_stable": "1.100.1",
+  "rust_source_fixes": [],
+  "checks": [
+    {
+      "rust": "1.88.0",
+      "command": "cargo build --release",
+      "status": "pass",
+      "completion": "Finished `release` profile [optimized + debuginfo] target(s) in 3m 55s",
+      "errors": [],
+      "log_sha256": "7c66b36f7aa0d495699474462bcb0c6cf39b1f82e57254cb627c4462e35c5abf"
+    },
+    {
+      "rust": "1.88.0",
+      "command": "cargo build --release --workspace",
+      "status": "pass",
+      "completion": "Finished `release` profile [optimized + debuginfo] target(s) in 5m 54s",
+      "errors": [],
+      "log_sha256": "0c97c8093db1c59f8ca5e3348d654ae47f007aaf16854da4a7c74da89a893038"
+    },
+    {
+      "rust": "1.94.1",
+      "command": "cargo +1.94.1 build --release --workspace --target-dir target/rust-1.94",
+      "status": "pass",
+      "completion": "Finished `release` profile [optimized + debuginfo] target(s) in 5m 42s",
+      "errors": [],
+      "log_sha256": "2a9d1909f596b9f63a1e73dfd83a3d12db112ba9d37539bd5f39bbac46c1479d"
+    },
+    {
+      "rust": "1.100.1",
+      "command": "cargo +1.100.1 build --release --workspace --target-dir target/rust-current",
+      "status": "pass",
+      "completion": "Finished `release` profile [optimized + debuginfo] target(s) in 3m 22s",
+      "errors": [],
+      "log_sha256": "39cf937a97228a0269191c876d36e21f4adcd3279ce09f1e31495df9e0e915d3"
+    }
+  ],
+  "binaries": {
+    "target/release/subnet-node": "2c123ae335ce280d873fc9ffe4a4ab05f5b467c22c44903d91b23345953fafb6",
+    "target/rust-current/release/subnet-node": "4d1745ac8f4218ba1ec7c9f80e3f9ba6c915c792588b085d5201edf708efe96a"
+  }
+}

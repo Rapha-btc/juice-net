@@ -1,0 +1,88 @@
+{
+  "start": 1796234729.142,
+  "end": 1796234935.3242652,
+  "method": "wall-clock event arrival; local single miner, not consensus finality or distributed latency",
+  "nodes": {
+    "l1": {
+      "anchored_blocks": 21,
+      "heights": [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32
+      ],
+      "anchor_arrival": {
+        "intervals": 20,
+        "mean_ms": 10199.11,
+        "median_ms": 10167.8,
+        "min_ms": 10147.09,
+        "max_ms": 10478.67,
+        "p95_ms": 10478.67
+      },
+      "microblocks": 0,
+      "microblock_arrival_same_stream": {
+        "intervals": 0
+      },
+      "anchored_tx_statuses": {
+        "success": 44
+      }
+    },
+    "l2": {
+      "anchored_blocks": 20,
+      "heights": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22
+      ],
+      "anchor_arrival": {
+        "intervals": 19,
+        "mean_ms": 10107.14,
+        "median_ms": 10103.87,
+        "min_ms": 9928.15,
+        "max_ms": 10295.56,
+        "p95_ms": 10295.56
+      },
+      "microblocks": 10,
+      "microblock_arrival_same_stream": {
+        "intervals": 0
+      },
+      "anchored_tx_statuses": {
+        "success": 71
+      }
+    }
+  }
+}

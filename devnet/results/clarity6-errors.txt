@@ -1,0 +1,13 @@
+error: use of unresolved function 'get-block-info?'
+--> artifacts/clarity6/contracts/legacy-info.clar:1:1
+(define-read-only (info) (get-block-info? id-header-hash u1))
+^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+error: use of unresolved variable 'block-height'
+--> artifacts/clarity6/contracts/legacy-height.clar:1:28
+(define-read-only (height) block-height)
+                           ^~~~~~~~~~~~
+error: use of unresolved function 'as-contract'
+--> artifacts/clarity6/contracts/subnet-v3-0-1.clar:3:1
+(define-constant CONTRACT_ADDRESS (as-contract tx-sender))
+^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+x 3 errors detected
