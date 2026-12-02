@@ -1,6 +1,6 @@
 # Juice net — v0.8.1 revival check
 
-Scope: local prototype only; no mainnet/testnet deployment, no push, no new bridge safety mechanism implemented.
+Scope: local prototype only; no mainnet/testnet deployment or push. The original revival results below are preserved; the independent-anchor/Nakamoto follow-up at the end documents the new code and its limits. No pause/cap/rollback safety mechanism has been implemented.
 
 ## Build provenance and status
 
@@ -142,3 +142,108 @@ Retain spent-withdrawal records across rollback; replacing roots or resetting pr
 8. Add end-to-end adversarial tests, recovery drills and an independent bridge/node security review before holding real assets.
 
 See [local reproduction instructions](devnet/README.md). The local services were stopped after evidence capture; their chain data remains under ignored `artifacts/devnet/`. No Rust sources or bridge function bodies were changed; only the local harness, findings and evidence were added.
+
+## Follow-up — independent full anchors and a real Nakamoto L1 (2026-12-02)
+
+**Implemented and tested locally:** a single sequencer targets one **full anchored subnet block per 500ms**, with microblock production disabled, and an independent worker commits each **20-block batch** to a signed epoch **3.3** Stacks devnet. The complete STX bridge loop passed. **This is a trusted-sequencer prototype using virtual local sortition slots, not a finished consensus protocol or 500ms L1 finality.** The subnet VM remains the legacy Clarity 2 VM; only the L1 batch bridge is Clarity 3.
+
+### Observed results
+
+| Check | Result |
+|---|---|
+| Final full-anchor sample | **356 blocks**, 355 consecutive intervals, 216.78 seconds |
+| Anchor interval | **513.66ms median**, 610.64ms mean, 1,024.06ms p95, 2,344.28ms maximum |
+| L1 interval over the same capture window | 4,912.61ms median, 5,609.57ms mean; includes the deliberate L1 pause |
+| Microblock events | **0**; every full anchor has a zero parent-microblock hash |
+| Checkpoints | **17 successful L1 transactions**, exactly 20 consecutive L2 heights each, covering heights 1–340 |
+| Incomplete final batch | Heights 341–356 remained local after stopping; no partial-batch flush is implemented |
+| Deposit → deploy → call → withdraw → redeem | **5/5 transactions successful**, with balance and counter assertions |
+| Load | **80/80 counter calls** anchored, submitted at a nominal 100ms interval; not a throughput ceiling test |
+| L1-paused execution | **30 full L2 blocks** plus a successful counter call during the ~15-second pause; checkpoint submission/confirmation recovered afterward |
+| Accounted L2 transactions | **84/84** expected transactions in full anchors: deploy, initial call, withdrawal, 80 load calls, one outage call |
+| Final counter | **u82** = initial increment + 80 load increments + outage increment |
+| Negative bridge tests | **4 passed, 0 failed**: unauthorized miner, empty batch, discontinuous batch with root rollback, withdrawal replay |
+| Rust cursor/filter test | **1 passed, 0 failed**, 38 unrelated tests filtered out |
+
+Timing uses consecutive full-block **event arrival times**, not second-resolution header timestamps. This host also ran the Bitcoin node, Nakamoto miner/signer and a Rust test build during part of the sample; these are observations, not isolated performance benchmarks. The hard deadline “every block within 500ms” was **not achieved**. The median approaches the target, but SQLite contention and scheduling still produce missed slots.
+
+The outage test used `docker pause juice-net-nakamoto`, submitted an L2 counter transaction while L1 was paused, observed its anchored receipt and continued L2 height growth, then unpaused L1 in a `finally` block. No mock L1 was substituted during that test. The block-chain continuity and every checkpoint's 20 roots are checked against the final run's event capture. The withdrawal block was also fetched through `/v2/blocks/<index-block-hash>` and decoded with `stacks-inspect decode-block`: its serialized full block body contains the withdrawal contract call, and its parent-microblock hash is zero.
+
+### Exact bridge loop and evidence
+
+Final L1 bridge: **`ST2GE6HSXT81X9X3ATQ14WPT49X915R8X7FVERMBP.juice-checkpoint-v4`**, deployed only on the local Nakamoto devnet.
+
+Final L2 probe: **`ST18F1AHKW194BWQ3CEFDPWVRARA79RBGFEWSDQR8.juice-probe`**, on local subnet chain ID `0x55005500`.
+
+| Operation | Local transaction ID |
+|---|---|
+| L1 bridge deployment | `0x935a1612591bccc119445183e01fb5af8e92fd395703b86b3781ed7b35c41413` |
+| Deposit 100 STX on L1 | `0x9b54471227ab60f851f40bacc95b38d1f18bc9b06606e9d1e7a9dcc863345528` |
+| Deploy Clarity contract on L2 | `0xa08de431ff4a4969a6d2a32497e5ccd88059ccf7aad124c70b40cd982458c9f6` |
+| Increment on L2 | `0x2f05636912baa1974439f8861f137c9791cd9addaf1f2df447ab0074b172f6d0` |
+| Withdraw 25 STX on L2 | `0x168be45a554507d932538d4606cf3edfc21d31d683e1b8a4ff44b32ecc3ca8fb` |
+| Redeem on L1 | `0x494f0b86ddd654d3903bfa0785148738c9e07bbdcdce62e214424383d1b342b8` |
+| L2 call during L1 pause | `0xf773592826f196917f3018b409ad5e6aa00fda2318c3fe0691a36d0dedcc443f` |
+
+Withdrawal was in **L2 block 87**, not the final block of a batch. Its root was accepted by the **81–100 checkpoint**, demonstrating that batching preserves intermediate-block withdrawals. L2 balance immediately after the loop was **74.97 STX**; L1 bridge escrow was **75 STX**; the L1 user received 25 STX minus the redemption transaction fee. These are disposable local funds.
+
+Version suffixes v1–v4 identify local experiment iterations, not published products. The earlier v1 batch run also completed a bridge round trip. One intermediate timing run mixed warm-up and fresh-chain event captures and was discarded; the final run uses a separate `artifacts/nakamoto-final` directory, fresh L2 state and a fresh L1 bridge. Final results and root comparisons come only from that isolated run. Identical L2 transaction IDs across fresh runs reflect identical public test keys, chain ID, nonce and payload; they are not evidence of public-chain deployment.
+
+Committed evidence is in `devnet/results/nakamoto/`: loop balances/proof/IDs, all load IDs, compact full-anchor timing/hash records, 17 checkpoints and all their roots, outage evidence, signed L1 block metadata, negative test results, binary/decoded withdrawal block and selected failure logs. Complete event streams, databases and raw logs remain ignored under `artifacts/`. Reproduction commands are in `devnet/README.md`.
+
+### What changed in the miner/node
+
+1. **Full-block transaction assembly:** `src/chainstate/stacks/miner.rs` exposes the existing `build_anchored_block_full_info` builder outside `cfg(test)`. The opt-in path in `testnet/stacks-node/src/neon_node.rs` passes the live mempool to it. User transactions execute directly in anchored block bodies; the old production builder assembled coinbase-only anchors and relied on microblocks for user transactions.
+2. **Independent slot clock:** new `local_sequencer.rs` drives the existing full-block validation machinery with monotonically increasing **virtual slots**, default 500ms. A slot advances only when a candidate full block has been staged; slow work misses a slot instead of creating a catch-up burst. Slot identifiers are not L1 hashes, votes, proofs or finality. Internal legacy log strings still call these “Layer 1” blocks/commitments; actual network L1 transactions are exclusively the checkpoint worker's transactions.
+3. **Run-loop decoupling:** `run_loop/neon.rs` bypasses the legacy PoX/download wait only in this explicit local mode, initializes its processed slot from the actual snapshot (the legacy reward-cycle rounding skipped the first winning slot), and waits cheaply for a new slot. The first prototype stalled at slot 2 until that initialization was corrected.
+4. **No microblock scheduler:** the local mode does not enqueue or execute microblock tenures; config requires `mine_microblocks=false`. Existing block/header types retain their legacy microblock fields, set to zero.
+5. **Deposit input separated from commitments:** real L1 event notifications enter `DepositChannel`, which filters committed deposit/registration events from the configured bridge and feeds them into a subsequent virtual slot. Real L1 `block-commit` events do not drive the clock. Exact duplicate last blocks are ignored; height/parent discontinuities are rejected. The unit test covers duplicate-credit prevention, gaps, wrong parents, wrong contracts, aborted events and ignored commit events.
+6. **Checkpoint metadata:** accepted full-block events now include the header's withdrawal root, state root and transaction Merkle root. The worker uses the accepted block hash/height and withdrawal root; it is not creating a replacement execution root.
+7. **Fast local retry:** SQLite busy/snapshot races initially invoked the mock controller's legacy 5-second backoff. In explicit local mode only, that backoff is 10ms. Database contention still occurs and needs a better producer/indexer synchronization design; the shorter retry removes the deliberate five-second sleep, not the underlying contention.
+8. **Explicit opt-in:** both Cargo feature `juice-local-sequencer` and `JUICE_LOCAL_SEQUENCER=1` are required, with `chain="mockstack"`, non-mainnet config, loopback RPC/P2P and microblocks disabled. Default production paths keep the old behavior. The inherited event listener still binds all interfaces and must be isolated; its payloads are trusted local-node input, not authenticated deposit proofs.
+9. **Restart refusal:** a marker deliberately rejects reuse of a sequencer data directory. Slots, the L1 cursor and the pending-deposit queue are not yet durable/replayable; silently restarting would be unsafe. This is a documented prototype limit, not a completed recovery mechanism.
+
+The release build with `juice-local-sequencer`, a separate release build without that feature (1m20s), and the new unit test all pass on Rust **1.100.1**. No Stacks VM dependency was upgraded. The first unit-test compile failed because 18 `include_str!` sites needed generated upstream mocknet contract fixtures; `devnet/render-test-fixtures.py` supplies those ignored files. After generation: 1 passed, 0 failed. Initial implementation compile errors were a tuple-map lookup type ambiguity and a stray semicolon in the new conditional; both are fixed.
+
+### How the 20-block L1 checkpoint works
+
+`devnet/prepare-independent.py` renders a local Clarity 3 bridge from the upstream template, keeping local trait dependencies. It changes `block-height` to `stacks-block-height` for the L1 commit guard and `get-block-info?` to `get-stacks-block-info?` for the L1 block-ID lookup. The old single-block entry point becomes private. `devnet/checkpoint-batch.clar` adds `commit-batch` and a monotonic checkpoint height.
+
+Each batch must contain exactly 20 consecutive heights starting at the last checkpoint plus one. Only the configured miner, calling directly, may submit. All 20 withdrawal roots become redeemable atomically; the last block hash is the checkpoint's head, linking earlier full blocks through their parent hashes **off-chain**. The L1 contract does not execute or validate that parent chain. It still trusts its authorized miner to attest correct hashes and roots. Negative tests prove unauthorized/empty/discontinuous batches do not advance the checkpoint; a failure after a provisional root write rolls that write back.
+
+`devnet/checkpoint.cjs` runs outside the mining loop. It signs one L1 transaction per batch, records a local signed outbox before broadcasting, waits for an actual L1 receipt and checks the on-chain checkpoint height before advancing. It retains the outbox on errors. It never posts per-slot virtual commitments to L1. The current harness fixes N=20 in both worker and contract; parameterizing N requires coordinated contract/worker changes. Its fixed 10,000-microSTX fee is for this local test only, not a production fee algorithm.
+
+The worker's miner key must be exclusive: an intermediate run deployed another contract while the worker used the same key and hit `ConflictingNonceInMempool`. The final run deployed first, then started its sole checkpoint writer. No automatic replacement/fee-bump or indefinite-outage recovery is claimed.
+
+### Real Nakamoto devnet and what broke
+
+This was not the old mocknet relabeled “3.x”: it used Bitcoin regtest, real PoX-4 stacking, a `stacks-signer` process and signed Nakamoto blocks. Epoch 3.0 started at Bitcoin height 142 and epoch 3.3 at 148. The captured runtime evidence includes an L1 Stacks block at **height 167**, **tenure height 119**, with a nonempty signer signature, and the node's `/v2/pox` epoch schedule. These counters demonstrably diverged.
+
+Pinned working images:
+
+- Core `ghcr.io/stacks-network/stacks-core:3.3.0.0.6-alpine`, source revision `01c9768`, digest `sha256:92a2435218a0a65a37d8b11105f6a4d08b62b5312b9b836f88f2f859ae5a0371`.
+- Signer `ghcr.io/stacks-network/stacks-signer:3.3.0.0.6.0-alpine`, digest `sha256:f92fc023ac3f37129030ea3826713848a4269a7d3823a2d36da425570e7ed014`.
+- Bitcoin `lncm/bitcoind:v27.2`; local fixture configs are in `devnet/nakamoto/`.
+
+Observed breakages and smallest local responses:
+
+- **Newest binaries:** both official 4.0.5 Alpine node/signer images exited **132 (illegal instruction)** on this Ivy Bridge host. The 3.3 binaries ran. Exact offending instruction was not diagnosed; no claim that every 4.x build fails. A portable source build is another option.
+- **New generator vs old core config:** current Clarinet-generated config included unknown `pox_5_*` node fields and newer epoch entries. The 3.3 test uses an explicit compatible config rather than those generated fields.
+- **Bitcoin wallet/bootstrap:** the descriptor wallet rejected `importpubkey` with “Only legacy wallets are supported”; the harness creates a legacy wallet with Bitcoin 27's `deprecatedrpc=create_bdb`, imports the public miner key and seeds 101 blocks before starting Stacks. Starting Stacks before the configured first Bitcoin header existed produced `BUG: no first block header hash`.
+- **Unmodified subnet commitment fees:** the old node logged a fee-estimate response missing `estimated_cost`, later generated commitment fees of **199–203 microSTX** while the 3.3 node required **313**, and repeatedly received `FeeTooLow`. A legacy epoch-3 deposit did credit L2; a subsequent full loop reached an unanchored contract deployment but stalled awaiting anchoring. It was deliberately stopped, not reported as a successful unmodified round trip. The independent worker avoids this specific bug with an explicit sufficient local fee; production needs the serialized-size fee floor plus robust estimation/replacement.
+- **Legacy timing assumptions:** the original run-loop can lag fast L1 events, leaving deposits waiting tens of seconds; the second legacy deposit took about **49.6 seconds after its L1 receipt** to appear on L2. The new slot path separates deposit processing from L1 commitment confirmation.
+- **Height semantics:** Clarity 1/2 `block-height` becomes tenure-oriented after Nakamoto, so its commit guard no longer means once per fast Stacks block. The Clarity 3 batch port uses explicit Stacks-height APIs. This is a compatibility reason for the port; **the test did not observe an `ERR_INVALID_CHAIN_HEIGHT` rejection and does not claim the legacy bridge is wholly unusable on epoch 3**. See the [keyword reference](https://docs.stacks.co/reference/clarity/keywords) and [function reference](https://docs.stacks.co/reference/clarity/functions).
+- **500ms contention:** the initial independent run hit SQLite `DatabaseBusy` / busy-snapshot errors and legacy five-second sleeps; shorter local retries improved the final sample, but hard 500ms deadlines still fail.
+- **Observer availability affects L1:** stopping the subnet left L1's event dispatcher retrying `host.docker.internal:29303`, stalling the local L1 coordinator and delaying checkpoint receipts. Shutdown now parks that receiver in a durable capture-only process until L1 drains. This does not mint deposits or advance L2; production needs a durable nonblocking authenticated event queue, not this shutdown workaround.
+
+### What remains before a usable network
+
+- Replace virtual single-process sortition slots with a specified sequencer/federation protocol: signed parent/height/domain, follower validation, fork choice, equivocation handling, failover and data availability. Followers cannot reconstruct every independent L2 block merely from sparse L1 checkpoints.
+- Persist/replay the L1 cursor, pending deposit credits, slots and checkpoint outbox together; specify L1 reorg handling and deposit confirmation depth. Current cursor rejection is not rollback recovery.
+- Bind checkpoint lineage, accepted status and per-height roots on L1; add the pause, multisig/cooldown unpause, per-asset/day caps and rollback design identified earlier. Nothing here makes fabricated authorized-miner roots safe.
+- Establish finality/reorg rules and distinguish local execution, L1 checkpoint acceptance and Bitcoin-backed settlement in APIs/UI. The uncheckpointed tail is provisional and can grow while L1 is unavailable.
+- Fix event delivery backpressure, SQLite synchronization, long-run storage growth and bounded resource use; benchmark several nodes and realistic contract workloads. The nominal 100ms submission interval here is not a demonstrated maximum TPS.
+- Replace fixed L1 fees and manual key exclusivity with a durable single nonce owner, fee estimation/floors, retries and replacement handling; decide tail flushing policy.
+- Upgrade **both** old Stacks/Clarity dependency pins for Clarity 6, migrate removed keywords/`as-contract`, and revalidate transaction formats, execution budgets, asset accounting and proofs. Connecting the old L2 VM to a Nakamoto L1 did **not** upgrade its language or consensus version.
+
+No production network, public testnet or mainnet was touched; the changes and evidence are committed locally only.

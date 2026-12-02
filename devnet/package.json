@@ -1,6 +1,12 @@
 {
   "name": "juice-net-local-probe",
   "private": true,
-  "scripts": { "probe": "node probe.cjs" },
-  "dependencies": { "@stacks/transactions": "6.5.5", "@stacks/network": "6.5.5" }
+  "scripts": {
+    "probe": "node probe.cjs"
+  },
+  "dependencies": {
+    "@stacks/network": "6.5.5",
+    "@stacks/stacking": "6.17.0",
+    "@stacks/transactions": "6.5.5"
+  }
 }

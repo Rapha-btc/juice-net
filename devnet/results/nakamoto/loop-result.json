@@ -1,0 +1,28 @@
+{
+  "before": {
+    "l1": "624950000",
+    "l2": "0",
+    "escrow": "0"
+  },
+  "after": {
+    "l1": "549930000",
+    "l2": "74970000",
+    "escrow": "75000000"
+  },
+  "deposit": "100000000",
+  "withdraw": "25000000",
+  "fee": "10000",
+  "txids": {
+    "deposit": "0x9b54471227ab60f851f40bacc95b38d1f18bc9b06606e9d1e7a9dcc863345528",
+    "deploy": "0xa08de431ff4a4969a6d2a32497e5ccd88059ccf7aad124c70b40cd982458c9f6",
+    "increment": "0x2f05636912baa1974439f8861f137c9791cd9addaf1f2df447ab0074b172f6d0",
+    "withdrawL2": "0x168be45a554507d932538d4606cf3edfc21d31d683e1b8a4ff44b32ecc3ca8fb",
+    "withdrawL1": "0x494f0b86ddd654d3903bfa0785148738c9e07bbdcdce62e214424383d1b342b8"
+  },
+  "withdrawalHeight": 87,
+  "proof": {
+    "withdrawal_root": "0x0200000020917b4de69958a7e471a09363319972f10393227d745e713895bfec3fc4314825",
+    "withdrawal_leaf_hash": "0x020000002024dd676a7c50c7aa0e5204edb08a2f6ceb56771669fe9319681136e8b4b1a4fb",
+    "sibling_hashes": "0x0b000000010c000000020468617368020000002024dd676a7c50c7aa0e5204edb08a2f6ceb56771669fe9319681136e8b4b1a4fb0c69732d6c6566742d7369646504"
+  }
+}

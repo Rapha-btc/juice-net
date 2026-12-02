@@ -182,6 +182,9 @@ impl MockBlockDownloader {
 }
 
 impl MockController {
+    pub fn has_staged_commit() -> bool {
+        NEXT_COMMIT_AND_WTIHDRAWAL_ROOT.lock().unwrap().is_some()
+    }
     pub fn new(config: Config, coordinator: CoordinatorChannels) -> MockController {
         let contract_identifier = config.burnchain.contract_identifier.clone();
         let indexer = DBBurnchainIndexer::new(
@@ -285,12 +288,20 @@ impl MockController {
         let index_block_hash =
             StacksBlockId(make_mock_byte_string(this_burn_block.try_into().unwrap()));
 
+        let mut events: Vec<_> = tx_event.into_iter().collect();
+        if crate::local_sequencer::enabled() {
+            events.extend(crate::local_sequencer::take_deposits());
+        }
         let new_block = NewBlock {
             block_height,
-            burn_block_time: this_burn_block,
+            burn_block_time: if crate::local_sequencer::enabled() {
+                stacks::util::get_epoch_time_secs()
+            } else {
+                this_burn_block
+            },
             index_block_hash,
             parent_index_block_hash,
-            events: tx_event.into_iter().collect(),
+            events,
         };
 
         self.burn_block_to_height
@@ -366,12 +377,20 @@ impl MockController {
                         BurnchainError::BurnchainPeerBroken => {
                             // remote burnchain peer broke, and produced a shorter blockchain fork.
                             // just keep trying
-                            sleep_ms(5000);
+                            sleep_ms(if crate::local_sequencer::enabled() {
+                                10
+                            } else {
+                                5000
+                            });
                             continue;
                         }
                         _ => {
                             // delay and try again
-                            sleep_ms(5000);
+                            sleep_ms(if crate::local_sequencer::enabled() {
+                                10
+                            } else {
+                                5000
+                            });
                             continue;
                         }
                     }

@@ -50,6 +50,7 @@ name = "subnet-node"
 path = "src/main.rs"
 
 [features]
+juice-local-sequencer = []
 monitoring_prom = ["stacks/monitoring_prom"]
 slog_json = ["stacks/slog_json", "stacks-common/slog_json", "clarity/slog_json"]
 prod-genesis-chainstate = []

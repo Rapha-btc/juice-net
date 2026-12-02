@@ -1,0 +1,82 @@
+StacksBlock {
+    header: StacksBlockHeader {
+        version: 0,
+        total_work: StacksWorkScore {
+            burn: 1,
+            work: 87,
+        },
+        proof: 0101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101,
+        parent_block: 8005c947d8033af848281601f539ae67fb44165e45233a3fb36af615156f834f,
+        parent_microblock: 0000000000000000000000000000000000000000000000000000000000000000,
+        parent_microblock_sequence: 0,
+        tx_merkle_root: 2ae4d88b125b7ec5f4b2508da609b0de7cc63258a449ce17eb3ce70c06b4aa05,
+        state_index_root: 4f94851c3a4b0098432c6f7a05e94b7edc9b4d9348e489c883a773d336a1d867,
+        withdrawal_merkle_root: 917b4de69958a7e471a09363319972f10393227d745e713895bfec3fc4314825,
+        microblock_pubkey_hash: c2221806c96c4cd35cf00e8dfd75701a63d451b7,
+        miner_signatures: MessageSignatureList {
+            signatures: [],
+        },
+    },
+    txs: [
+        StacksTransaction {
+            version: Testnet,
+            chain_id: 1426085120,
+            auth: Standard(
+                Singlesig(
+                    SinglesigSpendingCondition {
+                        hash_mode: P2PKH,
+                        signer: a0e3473dd203d4f46ad5c24e5b444f5212e11d3b,
+                        nonce: 86,
+                        tx_fee: 0,
+                        key_encoding: Compressed,
+                        signature: 017db236a93511cdeefaab2a5b54fb4b34085fb241df8273f8da09e144dd89abd27ca0e636c3ff54dbc3f495eb15e30e833e593c9b3e6981fe0d62b5530971640c,
+                    },
+                ),
+            ),
+            anchor_mode: OnChainOnly,
+            post_condition_mode: Deny,
+            post_conditions: [],
+            payload: Coinbase(
+                0000000000000000000000000000000000000000000000000000000000000000,
+            ),
+        },
+        StacksTransaction {
+            version: Testnet,
+            chain_id: 1426085120,
+            auth: Standard(
+                Singlesig(
+                    SinglesigSpendingCondition {
+                        hash_mode: P2PKH,
+                        signer: 50f0aa33e05245f2e3639edb7378561474e1707b,
+                        nonce: 2,
+                        tx_fee: 10000,
+                        key_encoding: Compressed,
+                        signature: 0044a71bcf204c0ea21fb906cdeb22ee9e7a39b10217d045a7e333020047f989416ca44120422daa0510ae7f3d8d8f697e3a0413cbd4cf7607b4cc06639ee3f3ad,
+                    },
+                ),
+            ),
+            anchor_mode: Any,
+            post_condition_mode: Allow,
+            post_conditions: [],
+            payload: ContractCall(
+                TransactionContractCall {
+                    address: StacksAddress {
+                        version: 26,
+                        bytes: 50f0aa33e05245f2e3639edb7378561474e1707b,
+                    },
+                    contract_name: ContractName(
+                        "juice-probe",
+                    ),
+                    function_name: ClarityName(
+                        "withdraw",
+                    ),
+                    function_args: [
+                        UInt(
+                            25000000,
+                        ),
+                    ],
+                },
+            ),
+        },
+    ],
+}

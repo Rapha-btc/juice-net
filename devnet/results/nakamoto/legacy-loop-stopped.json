@@ -1,0 +1,5 @@
+{
+  "stopped_at": 1796236824.009101,
+  "reason": "L1 commitment FeeTooLow: actual 199-203, expected 313; L2 deploy only unanchored, full loop interrupted before 240s per-step timeout",
+  "log": "loop-legacy.log"
+}

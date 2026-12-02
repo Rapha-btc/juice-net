@@ -2022,7 +2022,7 @@ impl StacksBlockBuilder {
         .map(|r| (r.block, r.block_execution_cost, r.block_size))
     }
 
-    #[cfg(test)]
+    /// Full mempool-backed anchors, used by the opt-in local sequencer.
     pub fn build_anchored_block_full_info(
         chainstate_handle: &StacksChainState, // not directly used; used as a handle to open other chainstates
         burn_dbconn: &SortitionDBConn,

@@ -1,0 +1,150 @@
+# Public Clarinet development fixtures; local-only, never fund on a public network.
+[node]
+working_dir = "/devnet"
+rpc_bind = "0.0.0.0:28443"
+p2p_bind = "0.0.0.0:28444"
+data_url = "http://127.0.0.1:28443"
+p2p_address = "127.0.0.1:28443"
+miner = true
+stacker = true
+seed = "3b68e410cc7f9b8bae76f2f2991b69ecd0627c95da22a904065dfb2a73d0585f01"
+local_peer_seed = "3b68e410cc7f9b8bae76f2f2991b69ecd0627c95da22a904065dfb2a73d0585f01"
+pox_sync_sample_secs = 0
+wait_time_for_blocks = 0
+wait_time_for_microblocks = 0
+next_initiative_delay = 3000
+mine_microblocks = false
+microblock_frequency = 1000
+
+
+[connection_options]
+# inv_sync_interval = 10
+# download_interval = 10
+# walk_interval = 10
+disable_block_download = false
+disable_inbound_handshakes = true
+disable_inbound_walks = true
+public_ip_address = "1.1.1.1:1234"
+auth_token = "12345"
+
+[miner]
+first_attempt_time_ms = 500
+block_reward_recipient = "ST3Q96TFVE6E0Q91XVX6S8RWAJW5R8XTZ8YEBM8RQ"
+microblock_attempt_time_ms = 10
+pre_nakamoto_mock_signing = false
+mining_key = "19ec1c3e31d139c989a23a27eac60d1abfad5277d3ae9604242514c738258efa01"
+[[ustx_balance]]
+address = "ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM"
+amount = 100000000000000
+[[ustx_balance]]
+address = "STNHKEPYEPJ8ET55ZZ0M5A34J0R3N5FM2CMMMAZ6"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST3TF2B73R3QVZDF9Z0KE1SR2X3HKZXS6E7R50AW0"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST1SJ3DTE5DN7X54YDH5D64R3BCB6A2AG2ZQ8YPD5"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST2CY5V39NHDPWSXMW9QDT3HC3GD6Q6XX4CFRK9AG"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST2JHG361ZXG51QTKY2NQCVBPPRRE2KZB1HR05NNC"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST2NEB84ASENDXKYGJPQW86YXQCEFEX2ZQPG87ND"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST2REHHS5J3CERCRBEPMGH7921Q6PYKAADT7JP2VB"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST3AM1A56AK2C1XAFJ4115ZSV26EB49BVQ10MGCS0"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST3PF13W7Z0RRM42A8VZRVFQ75SV1K26RXEP8YGKJ"
+amount = 100000000000000
+[[ustx_balance]]
+address = "ST3NBRSFKX28FQ2ZJ1MAKX58HKHSDGNV5N7R21XCP"
+amount = 100000000000000
+[[events_observer]]
+endpoint = "juice-net-signer:30000"
+events_keys = ["stackerdb", "block_proposal", "burn_blocks"]
+# Add orchestrator (docker-host) as an event observer
+# Also used by the devnet observer instance
+[[events_observer]]
+endpoint = "host.docker.internal:29303"
+events_keys = ["*"]
+[[events_observer]]
+endpoint = "host.docker.internal:29446"
+events_keys = ["*"]
+[burnchain]
+chain = "bitcoin"
+mode = "krypton"
+magic_bytes = "T3"
+first_burn_block_height = 100
+pox_prepare_length = 5
+pox_reward_length = 20
+burn_fee_cap = 20_000
+poll_time_secs = 1
+timeout = 30
+peer_host = "juice-net-bitcoin"
+rpc_ssl = false
+wallet_name = ""
+username = "devnet"
+password = "devnet"
+rpc_port = 28143
+peer_port = 28144
+[[burnchain.epochs]]
+epoch_name = "1.0"
+start_height = 0
+[[burnchain.epochs]]
+epoch_name = "2.0"
+start_height = 100
+
+[[burnchain.epochs]]
+epoch_name = "2.05"
+start_height = 100
+
+[[burnchain.epochs]]
+epoch_name = "2.1"
+start_height = 101
+
+[[burnchain.epochs]]
+epoch_name = "2.2"
+start_height = 102
+
+[[burnchain.epochs]]
+epoch_name = "2.3"
+start_height = 103
+
+[[burnchain.epochs]]
+epoch_name = "2.4"
+start_height = 104
+
+[[burnchain.epochs]]
+epoch_name = "2.5"
+start_height = 108
+
+[[burnchain.epochs]]
+epoch_name = "3.0"
+start_height = 142
+
+[[burnchain.epochs]]
+epoch_name = "3.1"
+start_height = 144
+
+[[burnchain.epochs]]
+epoch_name = "3.2"
+start_height = 146
+
+[[burnchain.epochs]]
+epoch_name = "3.3"
+start_height = 148
+
+
+[[ustx_balance]]
+address = "ST2GE6HSXT81X9X3ATQ14WPT49X915R8X7FVERMBP"
+amount = 1000000000
+[[ustx_balance]]
+address = "ST18F1AHKW194BWQ3CEFDPWVRARA79RBGFEWSDQR8"
+amount = 1000000000

@@ -1,0 +1,29 @@
+{
+  "legacy": {
+    "FeeTooLow": [
+      "WARN [1796236687.262260] [testnet/stacks-node/src/neon_node.rs:1885] [relayer] Failed to submit miner commitment L1 transaction: ControllerError(RPCError: {\"error\":\"transaction rejected\",\"reason\":\"FeeTooLow\",\"reason_data\":{\"actual\":205,\"expected\":313},\"txid\":\"8016c296249cc4b9f6ceba7682305466fbfedc3ffcfe84a249a13c60cb6eeae0\"})",
+      "WARN [1796236769.300652] [testnet/stacks-node/src/neon_node.rs:1885] [relayer] Failed to submit miner commitment L1 transaction: ControllerError(RPCError: {\"error\":\"transaction rejected\",\"reason\":\"FeeTooLow\",\"reason_data\":{\"actual\":203,\"expected\":313},\"txid\":\"a4b5e9f47cf32b9d730e019a268009eca315962280b8f4002efb3a7e6fd2d502\"})",
+      "WARN [1796236779.499537] [testnet/stacks-node/src/neon_node.rs:1885] [relayer] Failed to submit miner commitment L1 transaction: ControllerError(RPCError: {\"error\":\"transaction rejected\",\"reason\":\"FeeTooLow\",\"reason_data\":{\"actual\":200,\"expected\":313},\"txid\":\"8cf55817138c6465b15ae9a028ad4209ec6bc121a96e71fd7d2083301c24f291\"})"
+    ],
+    "ConflictingNonceInMempool": [
+      "WARN [1796236615.348159] [testnet/stacks-node/src/neon_node.rs:1885] [relayer] Failed to submit miner commitment L1 transaction: ControllerError(RPCError: {\"error\":\"transaction rejected\",\"reason\":\"ConflictingNonceInMempool\",\"txid\":\"dcf83da392475af7fa75c47e11a6541adbeb28be97c88504beb1a759b9536a21\"})"
+    ],
+    "missing field `estimated_cost`": [
+      "WARN [1796236532.817786] [testnet/stacks-node/src/burnchains/commitment.rs:153] [relayer] Failure getting response from L1 on recommended fee rate: reqwest::Error { kind: Decode, source: Error(\"missing field `estimated_cost`\", line: 1, column: 152) }"
+    ]
+  },
+  "batch-initial": {
+    "database is locked": [
+      "ERRO [1796236847.419936] [src/burnchains/burnchain.rs:560] [main] Failed to check for reorgs from /home/raphastacks/projects/juice-net/artifacts/nakamoto/independent-l2/subnet/burnchain/db_indexer: DBError(SqliteError(SqliteFailure(Error { code: DatabaseBusy, extended_code: 517 }, Some(\"database is locked\"))))",
+      "ERRO [1796236847.419973] [testnet/stacks-node/src/burnchains/mock_events.rs:370] [main] Unable to sync with burnchain: database is locked",
+      "ERRO [1796236853.919874] [src/burnchains/burnchain.rs:560] [main] Failed to check for reorgs from /home/raphastacks/projects/juice-net/artifacts/nakamoto/independent-l2/subnet/burnchain/db_indexer: DBError(SqliteError(SqliteFailure(Error { code: DatabaseBusy, extended_code: 5 }, Some(\"database is locked\"))))"
+    ]
+  },
+  "batch-final": {
+    "database is locked": [
+      "ERRO [1796237159.050739] [src/burnchains/burnchain.rs:560] [main] Failed to check for reorgs from /home/raphastacks/projects/juice-net/artifacts/nakamoto-final/juice-checkpoint-v4-l2/subnet/burnchain/db_indexer: DBError(SqliteError(SqliteFailure(Error { code: DatabaseBusy, extended_code: 517 }, Some(\"database is locked\"))))",
+      "ERRO [1796237159.050779] [testnet/stacks-node/src/burnchains/mock_events.rs:370] [main] Unable to sync with burnchain: database is locked",
+      "ERRO [1796237174.550726] [src/burnchains/burnchain.rs:560] [main] Failed to check for reorgs from /home/raphastacks/projects/juice-net/artifacts/nakamoto-final/juice-checkpoint-v4-l2/subnet/burnchain/db_indexer: DBError(SqliteError(SqliteFailure(Error { code: DatabaseBusy, extended_code: 5 }, Some(\"database is locked\"))))"
+    ]
+  }
+}

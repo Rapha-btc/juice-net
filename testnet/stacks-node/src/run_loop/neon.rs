@@ -288,14 +288,24 @@ impl RunLoop {
         // Initialize and start the burnchain.
         let mut burnchain_controller = self
             .config
-            .make_burnchain_controller(coordinator_senders)
+            .make_burnchain_controller(coordinator_senders.clone())
             .expect("couldn't create burnchain controller");
 
         info!(
             "Should we span an L1 observer? self.config.burnchain.spawn_l1_observer(): {}",
             self.config.burnchain.spawn_l1_observer()
         );
-        let l1_observer_signal = if self.config.burnchain.spawn_l1_observer() {
+        let l1_observer_signal = if crate::local_sequencer::enabled() {
+            let channel = crate::local_sequencer::start(
+                &self.config,
+                coordinator_senders.clone(),
+                self.should_keep_running.clone(),
+            );
+            Some(l1_observer::spawn(
+                channel,
+                self.config.burnchain.observer_port,
+            ))
+        } else if self.config.burnchain.spawn_l1_observer() {
             Some(l1_observer::spawn(
                 burnchain_controller.get_channel(),
                 self.config.burnchain.observer_port,
@@ -523,7 +533,11 @@ impl RunLoop {
             attachments_rx,
         );
         let sortdb = burnchain.sortdb_mut();
-        let mut sortition_db_height = RunLoop::get_sortition_db_height(&sortdb, &burnchain_config);
+        let mut sortition_db_height = if crate::local_sequencer::enabled() {
+            burnchain_tip.block_snapshot.block_height
+        } else {
+            RunLoop::get_sortition_db_height(&sortdb, &burnchain_config)
+        };
 
         // Start the runloop
         debug!("Begin run loop");
@@ -561,21 +575,33 @@ impl RunLoop {
             }
 
             let remote_chain_height = burnchain.get_headers_height();
+            if crate::local_sequencer::enabled()
+                && last_tenure_sortition_height == sortition_db_height
+                && remote_chain_height <= sortition_db_height
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
 
             // wait for the p2p state-machine to do at least one pass
             debug!("Wait until Stacks block downloads reach a quiescent state before processing more burnchain blocks"; "remote_chain_height" => remote_chain_height, "local_chain_height" => burnchain_height);
 
             // wait until it's okay to process the next reward cycle's sortitions
-            let ibd = match self.get_pox_watchdog().pox_sync_wait(
-                &burnchain_config,
-                &burnchain_tip,
-                Some(remote_chain_height),
-                num_sortitions_in_last_cycle,
-            ) {
-                Ok(ibd) => ibd,
-                Err(e) => {
-                    debug!("PoX sync wait routine aborted: {:?}", e);
-                    continue;
+            let ibd = if crate::local_sequencer::enabled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                false
+            } else {
+                match self.get_pox_watchdog().pox_sync_wait(
+                    &burnchain_config,
+                    &burnchain_tip,
+                    Some(remote_chain_height),
+                    num_sortitions_in_last_cycle,
+                ) {
+                    Ok(ibd) => ibd,
+                    Err(e) => {
+                        debug!("PoX sync wait routine aborted: {:?}", e);
+                        continue;
+                    }
                 }
             };
 

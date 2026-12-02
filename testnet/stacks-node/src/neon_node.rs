@@ -706,7 +706,9 @@ fn spawn_peer(
 
                         // only do this on the Ok() path, even if we're mining, because an error in
                         // network dispatching is likely due to resource exhaustion
-                        if mblock_deadline < get_epoch_time_ms() {
+                        if !crate::local_sequencer::enabled()
+                            && mblock_deadline < get_epoch_time_ms()
+                        {
                             info!("P2P: schedule microblock tenure");
                             results_with_data.push_back(RelayerDirective::RunMicroblockTenure(
                                 this.burnchain_tip.clone(),
@@ -1129,6 +1131,7 @@ fn spawn_miner_relayer(
                         &mut sortdb,
                         burn_tenure_snapshot,
                         &mut keychain,
+                        &mut mem_pool,
                         &mut *burnchain_controller,
                         &event_dispatcher,
                     );
@@ -1142,6 +1145,7 @@ fn spawn_miner_relayer(
                     debug!("Relayer: RunTenure finished at {} (in {}ms)", last_tenure_issue_time, last_tenure_issue_time.saturating_sub(tenure_begin));
                 }
                 RelayerDirective::RunMicroblockTenure(burnchain_tip, tenure_issue_ms) => {
+                    if crate::local_sequencer::enabled() { continue; }
                     if last_microblock_tenure_time > tenure_issue_ms {
                         debug!("Drop stale RunMicroblockTenure for {}/{}: last_microblock_tenure_time = {}, tenure_issue_ms = {}", &burnchain_tip.consensus_hash, &burnchain_tip.winning_stacks_block_hash, last_microblock_tenure_time, tenure_issue_ms);
                         // stale request
@@ -1619,6 +1623,7 @@ impl StacksNode {
         burn_db: &mut SortitionDB,
         burn_block: BlockSnapshot,
         keychain: &mut Keychain,
+        mempool: &mut MemPoolDB,
         burnchain_controller: &mut (dyn BurnchainController + Send),
         event_dispatcher: &EventDispatcher,
     ) -> Option<(AssembledAnchorBlock, Secp256k1PrivateKey)> {
@@ -1728,16 +1733,32 @@ impl StacksNode {
                 microblocks.last().clone().map(|blk| blk.header.clone());
         }
 
-        let built_info = match StacksBlockBuilder::build_empty_anchored_block(
-            chain_state,
-            &burn_db.index_conn(),
-            &stacks_parent_header,
-            parent_block_total_burn,
-            VRFProof::empty(),
-            mblock_pubkey_hash,
-            &coinbase_tx,
-            Some(event_dispatcher),
-        ) {
+        let build_result = if crate::local_sequencer::enabled() {
+            StacksBlockBuilder::build_anchored_block_full_info(
+                chain_state,
+                &burn_db.index_conn(),
+                mempool,
+                &stacks_parent_header,
+                parent_block_total_burn,
+                VRFProof::empty(),
+                mblock_pubkey_hash,
+                &coinbase_tx,
+                config.make_block_builder_settings(0, false),
+                Some(event_dispatcher),
+            )
+        } else {
+            StacksBlockBuilder::build_empty_anchored_block(
+                chain_state,
+                &burn_db.index_conn(),
+                &stacks_parent_header,
+                parent_block_total_burn,
+                VRFProof::empty(),
+                mblock_pubkey_hash,
+                &coinbase_tx,
+                Some(event_dispatcher),
+            )
+        };
+        let built_info = match build_result {
             Ok(block) => block,
             Err(e) => {
                 error!("Failure mining anchored block: {}", e);

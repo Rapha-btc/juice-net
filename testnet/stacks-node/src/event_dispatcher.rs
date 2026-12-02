@@ -368,6 +368,9 @@ impl EventObserver {
         // Wrap events
         let payload = json!({
             "block_hash": format!("0x{}", block.block_hash()),
+            "withdrawal_root": format!("0x{}", block.header.withdrawal_merkle_root),
+            "state_index_root": format!("0x{}", block.header.state_index_root),
+            "tx_merkle_root": format!("0x{}", block.header.tx_merkle_root),
             "block_height": metadata.stacks_block_height,
             "burn_block_hash": format!("0x{}", metadata.burn_header_hash),
             "burn_block_height": metadata.burn_header_height,

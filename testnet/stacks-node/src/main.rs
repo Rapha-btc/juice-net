@@ -20,6 +20,7 @@ pub use stacks::util;
 use stacks::util::hash::hex_bytes;
 
 pub mod monitoring;
+pub mod local_sequencer;
 
 pub mod burnchains;
 pub mod config;

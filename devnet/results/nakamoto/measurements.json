@@ -1,0 +1,25 @@
+{
+  "blocks": 356,
+  "start": 1796237156.8136966,
+  "end": 1796237373.592137,
+  "anchors": {
+    "intervals": 355,
+    "mean_ms": 610.6434942970814,
+    "median_ms": 513.657808303833,
+    "p95_ms": 1024.057388305664,
+    "max_ms": 2344.2752361297607
+  },
+  "l1": {
+    "intervals": 37,
+    "mean_ms": 5609.566991393631,
+    "median_ms": 4912.611246109009,
+    "p95_ms": 12254.730701446533,
+    "max_ms": 21038.142919540405
+  },
+  "microblockEvents": 0,
+  "checkpoints": 17,
+  "checkpointedHeight": 340,
+  "parentChainAndAllBatchRootsMatch": true,
+  "expectedUserTransactionsAnchored": 84,
+  "allExpectedTransactionsSuccessful": true
+}

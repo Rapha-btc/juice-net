@@ -1,0 +1,7 @@
+Release build: PASS, Rust 1.100.1, juice-local-sequencer feature.
+running 1 test
+test local_sequencer::tests::deposit_cursor_rejects_gaps_reorgs_and_duplicate_credit ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 38 filtered out; finished in 0.00s
+Bridge negative checks: 4 passed, 0 failed.
+Bridge loop: 5 successful transactions. Load: 80 successful anchored calls. Outage: 1 successful anchored call, 30 full blocks.
+Default release build without experimental feature: PASS, Rust 1.100.1, 1m20s.

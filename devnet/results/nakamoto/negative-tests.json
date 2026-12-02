@@ -1,0 +1,30 @@
+{
+  "passed": 4,
+  "failed": 0,
+  "results": [
+    {
+      "label": "unauthorized-batch",
+      "txid": "0x6b4b626064ca5088515b209d80c446690b7f93502ec60e2bb8218aafd13b4d92",
+      "result": "(err 2)",
+      "pass": true
+    },
+    {
+      "label": "empty-batch",
+      "txid": "0x193b06d575062036515d63803a9e1fb42a3ed0f71cf13ac74a294d4af4ba60c4",
+      "result": "(err 41)",
+      "pass": true
+    },
+    {
+      "label": "noncontiguous-batch-rolls-back-roots",
+      "txid": "0xf7b6c1f23353e71cb1822ab1b7f32f3a2b5b88b0485319de2499641d501745a6",
+      "result": "(err 40)",
+      "pass": true
+    },
+    {
+      "label": "withdrawal-replay",
+      "txid": "0x67107f5ad1488265b01e3f245a72e76a0b6fe765ac4a0e6532f7138b957243fc",
+      "result": "(err 9)",
+      "pass": true
+    }
+  ]
+}

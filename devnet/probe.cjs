@@ -4,12 +4,12 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const t = require('@stacks/transactions');
 const { StacksTestnet } = require('@stacks/network');
-const out = path.resolve(__dirname, '../artifacts/devnet');
+const out = path.resolve(process.env.JUICE_RUN_DIR || path.join(__dirname, '../artifacts/devnet'));
 const publisherKey = '0916e2eb04b5702e0e946081829cee67d3bb76e1792af506646843db9252ff4101';
 const userKey = 'aaf57b4730f713cf942bc63f0801c4a62abe5a6ac8e3da10389f9ca3420b0dc701';
 const publisher = t.getAddressFromPrivateKey(publisherKey, t.TransactionVersion.Testnet);
 const user = t.getAddressFromPrivateKey(userKey, t.TransactionVersion.Testnet);
-const bridge = 'subnet-v3-0-1', fee = 10000n;
+const bridge = process.env.JUICE_BRIDGE || 'subnet-v3-0-1', fee = 10000n;
 const l1 = new StacksTestnet({ url: 'http://127.0.0.1:28443' });
 const l2 = new StacksTestnet({ url: 'http://127.0.0.1:29443' });
 l2.chainId = 0x55005500;
@@ -53,7 +53,7 @@ async function receipt(layer,txid) {
 }
 async function deploy(net,key,name,code,nonce) {
   const addr=t.getAddressFromPrivateKey(key,t.TransactionVersion.Testnet);
-  return t.makeContractDeploy({network:net,senderKey:key,contractName:name,codeBody:code,clarityVersion:t.ClarityVersion.Clarity2,fee:BigInt(Math.max(Number(fee),Buffer.byteLength(code)*2+1000)),nonce:nonce??(await account(net,addr)).nonce,anchorMode:t.AnchorMode.OnChainOnly});
+  return t.makeContractDeploy({network:net,senderKey:key,contractName:name,codeBody:code,clarityVersion:net===l1 && name===bridge && process.env.JUICE_BRIDGE ? 3 : t.ClarityVersion.Clarity2,fee:BigInt(Math.max(Number(fee),Buffer.byteLength(code)*2+1000)),nonce:nonce??(await account(net,addr)).nonce,anchorMode:t.AnchorMode.OnChainOnly});
 }
 async function call(net,key,address,name,fn,args,extra={}) {
   const addr=t.getAddressFromPrivateKey(key,t.TransactionVersion.Testnet);
@@ -72,6 +72,7 @@ async function setup() {
   log('devnet-ready',{l1:await json(l1,'/v2/info'),l2:await json(l2,'/v2/info')});
 }
 async function loop() {
+  await wait('L2 RPC ready',async()=>(await json(l2,'/v2/info')).stacks_tip_height>=2);
   const before={l1:await balance(l1),l2:await balance(l2),escrow:await balance(l1,`${publisher}.${bridge}`)};
   const deposit=100000000n,withdraw=25000000n;
   const txids={};
@@ -122,4 +123,5 @@ async function traffic() {
   await receipt('l2',submitted.at(-1));
   fs.writeFileSync(path.join(out,`traffic-${Date.now()}.json`),JSON.stringify(submitted,null,2));
 }
-(async()=>{ const mode=process.argv[2]||'setup'; if(mode==='setup')await setup(); else if(mode==='loop')await loop(); else if(mode==='traffic')await traffic(); else throw Error('unknown mode'); })().catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={t,l1,l2,out,publisher,publisherKey,user,userKey,bridge,fee,json,wait,events,account,balance,send,receipt,deploy,call,sleep,setup,loop,traffic};
+if(require.main===module) (async()=>{ const mode=process.argv[2]||'setup'; if(mode==='setup')await setup(); else if(mode==='loop')await loop(); else if(mode==='traffic')await traffic(); else throw Error('unknown mode'); })().catch(e=>{console.error(e);process.exitCode=1;});
