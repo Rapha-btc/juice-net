@@ -8,6 +8,9 @@ cache_dir = "./.cache"
 [[project.requirements]]
 contract_id = "SP3FBR2AGK5H9QBDH3EEN6DF8EK8JY7RX8QJ5SVTE.sip-010-trait-ft-standard"
 
+[[project.requirements]]
+contract_id = "SP2PABAF9FTAJYNFZH93XENAJ8FVY99RRM50D2JG9.nft-trait"
+
 # [contracts.counter]
 # path = "contracts/counter.clar"
 # epoch = "latest"
@@ -28,5 +31,19 @@ check_checker = { trusted_sender = false, trusted_caller = false, callee_filter 
 
 [contracts.juice-net-bridge]
 path = "contracts/juice-net-bridge.clar"
+clarity_version = 6
+epoch = "latest"
+[contracts.subnet-traits]
+path = "contracts/subnet-traits.clar"
+clarity_version = 6
+epoch = "latest"
+
+[contracts.juice-net-subnet]
+path = "contracts/juice-net-subnet.clar"
+clarity_version = 6
+epoch = "latest"
+
+[contracts.mock-token]
+path = "contracts/mocks/mock-token.clar"
 clarity_version = 6
 epoch = "latest"
