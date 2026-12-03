@@ -1,0 +1,37 @@
+{
+  "scope": "local mockstack and loopback fake RPC only; no L1/mainnet or container runtime",
+  "release_workspace_build": "passed",
+  "tests": [
+    {
+      "target": "subnet-node local tests",
+      "passed": 38,
+      "failed": 0,
+      "ignored": 6,
+      "external_l1_excluded": 12
+    },
+    {
+      "target": "clarity6_parity",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "target": "merged bridge vitest",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "target": "packaging and observer shim",
+      "passed": 2,
+      "failed": 0
+    }
+  ],
+  "executed_tests_passed": 60,
+  "smokes": {
+    "two_sigkill_sp_profile": "passed",
+    "clarity6_and_withdrawal_proof": "passed"
+  },
+  "compose_config_validation": "passed; container not started",
+  "format_and_diff_checks": "passed",
+  "upstream_bridge_merge": "191afcd5d",
+  "private_keys_in_evidence": false
+}

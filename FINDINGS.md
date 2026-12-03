@@ -327,3 +327,167 @@ Before testnet: persist/recover sequencer and deposit state, define real L1/Bitc
 The initial run exposed historical test-fixture assumptions: the old unit schedules needed their original genesis epoch/boot source, historical `at-block` fixtures needed Epoch21, native costs no longer honor old cost-voting overrides, and duplicate-contract errors use the new typed representation. A second issue was two miner tests sharing a database path and ports; those fixtures are now separate. The final full run above includes the fixes. Production C6 behavior is checked separately through the integration tests and release-node smoke.
 
 There are remaining compiler warnings in legacy code/dependencies; builds succeed. No public deployment, push, or L1 runtime verification was performed. The branch is a fresh-state VM port, not an old-database upgrade or a production bridge release.
+
+## 2026-12-03 — durable sequencer and unchanged-Hiro-ABI L1 adapter
+
+This section supersedes the earlier missing persistence/observer/commit-adapter
+items. Work is on `feat/clarity6-vm`, after fast-forward merging
+`origin/feat/subnet-bridge` at `191afcd5d`. The merged bridge contract and its
+node-facing ABI were **not edited**. This is a locally tested deployment candidate,
+not a claim that an L1 mainnet bridge or the container has been deployed or tested.
+No mainnet RPC, event observer, transaction or real asset was used.
+
+### Persistence, recovery and finality
+
+- SQLite `juice-sequencer.sqlite` uses WAL, `synchronous=FULL` and an exclusive
+  process lock. It persists the initial chain/bridge policy, acknowledged L1
+  blocks, released cursor, deposit IDs, virtual slots, full anchor candidates,
+  proposals, matching settled roots and the signed L1 transaction outbox.
+- The observer ACK is sent only after the L1 event transaction commits. Only
+  successful `print` events from the exact configured bridge are eligible.
+  Deposit identity is `txid:event-index`; assignment to a virtual slot is atomic
+  with storing that slot. Restart replays missing slots into the existing indexer.
+- The actual SIGKILL test found that Hiro's in-memory mined-block map lost a
+  candidate after its virtual sortition was durable. Full anchor bodies are now
+  fsynced **before** proposal publication, and recovered through the normal
+  chainstate validation path before new mining. No different root is allowed at
+  an already journaled L2 height. In-memory microblock keys are not persisted;
+  microblocks remain disabled.
+- The default release delay is **12 subsequent canonical Stacks blocks**, with
+  a minimum of 6 in the fake-mainnet profile. Multiple Nakamoto blocks in one
+  Bitcoin tenure count separately. This is an explicit risk threshold, **not
+  Bitcoin finality**. The L1 contract's withdrawal challenge uses Bitcoin burn
+  blocks and is separate from this observer confirmation count.
+- Unconfirmed suffix reorgs discard orphaned events before crediting. A reorg
+  crossing the released boundary durably halts the sequencer and new broadcasts;
+  it never attempts to undo already-spent L2 deposits. Recovery then requires
+  guardian/operator reconciliation. An in-flight network request cannot be recalled.
+- Missing parents/gaps return 409, inconsistent duplicate payloads are rejected,
+  and changing the checkpoint/bridge/chain/confirmation policy on an existing
+  journal is rejected. Start the observer before bridge activation, or replay a
+  complete independently checked event archive from the configured checkpoint.
+  The current stacks-core dispatcher has durable retry storage; `/v2/info` alone
+  cannot reconstruct missed historic print events. No automatic archive backfill
+  or deep-reorg asset reconciliation is implemented.
+
+### Authenticated observer and portable profile
+
+`ops/juice-box/` provides a Dockerfile, Compose profile, secret-file entrypoint,
+trusted local observer shim, reproduction tests and an operator README.
+
+- RPC **127.0.0.1:30443**, P2P **127.0.0.1:30444**, authenticated observer
+  **127.0.0.1:50303**; external data directory is a required parameter.
+- Compose: **8 GiB memory+swap limit / 2 CPUs**, non-root, read-only root filesystem,
+  dropped capabilities, tmpfs generated config and read-only secret mounts.
+  The source-built portable binary runs on this Ivy Bridge CPU; no
+  `target-cpu=native` or downloaded AVX-dependent binary. Compose configuration
+  validates, but the image/container resource limits were not runtime-tested.
+- The fake-mainnet profile uses SP principal and transaction-version semantics,
+  with distinct L2 chain ID **0x55005500**. L1 commits use mainnet chain ID **1**.
+  This is necessary: an SP deposit cannot be spent using an ST-format signer.
+  The C6/SP genesis root was updated from the obsolete C2 constant; historical
+  unit-test genesis remains unchanged. Existing experimental data needs an
+  explicit migration/replay, not a directory wipe or silent reinterpretation.
+- Observer requests require a mounted Bearer token; malformed or unauthorized
+  `/new_block` requests cannot escape through the generic callback fallback.
+  Source inspection of stacks-core 4.1.0 confirms there is **no native outbound
+  Authorization-header setting**. The supplied loopback shim on 50302 injects
+  the token into 50303, propagating rejection/outage responses without ACKing.
+  Its inbound hop is trusted, not authenticated: isolate it to the L1 node with
+  a network namespace/firewall, or add reviewed outbound-header support upstream.
+  Localhost alone does not prevent another host process from impersonating it.
+- No keys were added to the repository. Runtime keys/config stay in mounted
+  secret files/tmpfs; tests generate disposable keys only in ignored runtime
+  directories. Startup no longer debug-prints the secret-bearing configuration.
+
+### L1 commit and bridge behavior
+
+The worker uses the existing `DirectCommitter` serializer and signing code for:
+
+```text
+commit-block(block, subnet-block-height, target-chain-tip,
+             target-chain-height, withdrawal-root)
+```
+
+It verifies a proposed root against **processed canonical L2 headers**, checks the
+configured L1 network, targets a released L1 index-block hash, estimates a bounded
+fee, and fsyncs signed bytes/nonce before broadcasting. Retries use the exact same
+transaction. Only a successful print from the configured bridge, matching hash,
+root **and L2 height**, after confirmation depth, settles the outbox. A successful
+HTTP response does not settle it. Broadcast is OFF unless the operator explicitly
+sets `JUICE_L1_BROADCAST=1`; the L1 key is not read and no L1 network calls are made
+by the worker while disabled. The L1 signer must have exclusive nonce ownership.
+
+The ABI supports **one root per L1 Stacks block**, not `commit-batch` with 20 roots.
+The implementation retains all roots, serializes one L1 transaction at a time and
+waits for confirmation before the next. Slot production pauses at 200 unconfirmed
+proposals instead of growing an unlimited unsettled chain. Therefore sustained
+500 ms production cannot be promised with this settlement policy. A pipelined
+nonce queue can improve throughput, but aggregating/skipping roots would require
+a separately reviewed bridge protocol change.
+
+Pause is enforced by the merged L1 contract: **commits remain allowed; deposits
+and withdrawals are blocked**. Already accepted deposit events still synchronize.
+The node does not submit withdrawals; it generates proofs without claiming those
+proofs are immediately usable. L1 checks registered/unrevoked roots, current
+`challenge-blocks`, and per-asset/day caps. The merged bridge's 11 tests pass,
+including pause/commit, challenge and cap cases. Lowering `challenge-blocks` can
+shorten existing root windows; this is unchanged contract behavior, not something
+a sequencer silently fixes. See the operator README for relevant read-only calls.
+
+### Local verification
+
+| Check | Result |
+|---|---|
+| `cargo build --release --workspace --features subnet-node/juice-local-sequencer` | Pass; existing legacy compiler/dependency warnings remain |
+| `cargo test -p subnet-node --features juice-local-sequencer -- --test-threads=1 --skip tests::l1_observer_test --skip tests::l1_multiparty --skip tests::l2_withdrawal` | **38 passed, 0 failed, 6 existing ignored, 12 external-L1 cases excluded** |
+| `cargo test -p stacks-subnets --test clarity6_parity` | **9 passed, 0 failed**, including withdrawal leaf/proof coordinate and tamper checks |
+| `npm test --prefix juice-net-contracts` | **11 passed, 0 failed** across 2 files; contract sources unchanged |
+| `python3 ops/juice-box/tests/packaging.py` | **2 passed**: config/ports/secrets and shim forwarding/rejection/outage |
+| `docker compose ... config --quiet` | Pass with placeholder environment; no image/container started |
+| Changed Rust files `rustfmt --check`; `git diff --check` | Pass |
+
+**60 tests passed, 0 failed** across these suites, plus the real-node
+smokes recorded in `ops/juice-box/evidence/`. The 6 existing ignored node tests
+remain ignored. The first unfiltered node run reported 50 passes, but 12 legacy
+external-L1 tests return early without `STACKS_NODE_TEST=1`; they are excluded
+from the final count and were not run. This is not a mainnet integration run or the complete upstream VM
+suite. Tests specifically cover shallow/deep reorgs, restart after observer ACK,
+atomic deposit assignment, duplicate/reordered events, policy/process locking,
+authenticated HTTP failures, settled-receipt matching, and lost broadcast ACKs
+with byte-for-byte transaction replay. The broadcast test uses a loopback fake
+RPC and decodes the signed transaction to verify the unchanged five-argument ABI.
+
+The new SP-profile smoke runs one local mockstack node and synthetic authenticated
+Nakamoto-shaped events. It kills the process after an observer ACK but before
+confirmation, restarts, credits STX exactly once, deploys a C6 fake FT using an SP
+transaction, registers/deposits that FT, then SIGKILLs and restarts again. Both
+balances and the L1 cursor persist, duplicate replay does not double-credit, and
+full-anchor mining resumes. These STX/FT deposits are **synthetic local credits**,
+not L1 transfers. The existing C6 smoke separately exercises unchanged contract
+deployment, STX/FT/NFT allowances and withdrawal-proof verification. This final
+run measured 56 anchor intervals: **502 ms median / 1,419 ms p95**, under local
+smoke workload, without L1 settlement. The restart smoke advanced from height 2
+to 11 across both kills, with exactly 3 durable event rows (STX deposit, FT
+registration, FT deposit) and released L1 cursor 8. See the public JSON evidence
+for the local transaction IDs; none can be looked up on mainnet.
+
+### What remains before any fake-token mainnet-L1 run
+
+1. **Enforce the intended asset restriction.** The unchanged bridge's FT/NFT
+   allowlist cannot block permissionless native STX deposits. A strict fake-only
+   run needs a separately approved contract restriction; pausing deposits also
+   blocks the fake-token deposit loop. This node change does not solve that by
+   silently discarding someone's real deposited funds.
+2. Review/deploy/configure the bridge, fake assets, miner and guardian separately;
+   establish complete observer history, isolate/authenticate the observer path,
+   fund the exclusive L1 fee signer, and rehearse against a real local Nakamoto
+   observer/RPC and the actual container. None was run here against mainnet.
+3. Add/rehearse operational recovery: deep reorg reconciliation, aborted or stale
+   commit transaction handling and fee replacement, archive backfill, monitoring,
+   disk retention/consistent backups and disaster restoration. Current aborts
+   retain their signed outbox and stop progress rather than guessing a new nonce.
+   Journals and candidate bodies currently have no automatic pruning.
+4. Define a reviewed higher-throughput settlement design and external follower
+   consensus before describing 500 ms anchors as decentralized or L1-final.
+   Synthetic burn/tenure/PoX context differences from the earlier VM section remain.

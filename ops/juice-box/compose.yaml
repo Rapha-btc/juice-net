@@ -1,0 +1,40 @@
+services:
+  sequencer:
+    build:
+      context: ../..
+      dockerfile: ops/juice-box/Dockerfile
+    network_mode: host
+    mem_limit: 8g
+    memswap_limit: 8g
+    cpus: 2.0
+    pids_limit: 128
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /run/juice:uid=1000,gid=1000,mode=0700
+      - /tmp:uid=1000,gid=1000,mode=0700,size=256m
+    volumes:
+      - ${JUICE_DATA_DIR:?set a persistent data directory}:/data
+      - ${JUICE_SECRETS_DIR:?set a secrets directory}:/run/secrets:ro
+    environment:
+      JUICE_DATA_DIR: /data
+      JUICE_LOCAL_SEQUENCER: '1'
+      JUICE_SEQUENCER_PROFILE: fake-mainnet
+      JUICE_SLOT_MS: '500'
+      JUICE_MAX_UNCOMMITTED: '200'
+      JUICE_L1_CONFIRMATIONS: '12'
+      JUICE_L1_NETWORK: mainnet
+      JUICE_L1_RPC: ${JUICE_L1_RPC:?set the local mainnet node RPC URL}
+      JUICE_BRIDGE: ${JUICE_BRIDGE:?set the deployed juice-net-subnet principal}
+      JUICE_L1_START_HEIGHT: ${JUICE_L1_START_HEIGHT:?set the checkpoint before bridge activation}
+      JUICE_L1_START_HASH: ${JUICE_L1_START_HASH:?set that Stacks index-block hash}
+      JUICE_OBSERVER_TOKEN_FILE: /run/secrets/observer-token
+      JUICE_L1_KEY_FILE: /run/secrets/l1-miner-key
+      JUICE_NODE_KEY_FILE: /run/secrets/l2-miner-key
+      JUICE_NODE_SEED_FILE: /run/secrets/l2-peer-seed
+      # Deliberately disabled until operator preflight. No deployment is performed.
+      JUICE_L1_BROADCAST: ${JUICE_L1_BROADCAST:-0}
+      JUICE_L1_FEE_FLOOR: '10000'
+      JUICE_L1_FEE_CAP: '100000'

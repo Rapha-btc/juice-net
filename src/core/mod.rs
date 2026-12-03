@@ -115,8 +115,13 @@ pub const INITIAL_MINING_BONUS_WINDOW: u16 = 10_000;
 
 pub const STACKS_EPOCH_MAX: u64 = i64::MAX as u64;
 
+#[cfg(test)]
 pub const SUBNET_GENESIS_ROOT_HASH: &str =
     "455fdc5a17b482edd66ae9ca20990bb57795b208a3a2ab0f7707f3ca6bb6560b";
+// Epoch40/Clarity6 boot state, SP address format, distinct SUBNET_CHAIN_ID.
+#[cfg(not(test))]
+pub const SUBNET_GENESIS_ROOT_HASH: &str =
+    "5ccd286742548c33c3af18476e38c2c176483c75d346cca56a750183ae9ae892";
 
 /// This is the "dummy" parent to the actual first burnchain block that we process.
 pub const FIRST_BURNCHAIN_CONSENSUS_HASH: ConsensusHash = ConsensusHash([0u8; 20]);

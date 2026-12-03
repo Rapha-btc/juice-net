@@ -86,7 +86,7 @@ pub enum Error {
     BlockProposalRejected(String),
 }
 
-fn l1_addr_from_signer(is_mainnet: bool, signer: &BurnchainOpSigner) -> StacksAddress {
+pub(crate) fn l1_addr_from_signer(is_mainnet: bool, signer: &BurnchainOpSigner) -> StacksAddress {
     let hash_mode = AddressHashMode::SerializeP2PKH;
     let addr_version = if is_mainnet {
         hash_mode.to_version_mainnet()
@@ -508,7 +508,7 @@ impl Layer1Committer for DirectCommitter {
 }
 
 impl DirectCommitter {
-    fn make_mine_contract_call(
+    pub(crate) fn make_mine_contract_call(
         &self,
         sender: &StacksPrivateKey,
         sender_nonce: u64,

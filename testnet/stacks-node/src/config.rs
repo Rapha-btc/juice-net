@@ -622,6 +622,8 @@ impl Config {
 
     pub fn is_mainnet(&self) -> bool {
         BURNCHAIN_NAME_STACKS_MAINNET_L1 == self.burnchain.chain.as_str()
+            || (crate::local_sequencer::enabled()
+                && std::env::var("JUICE_SEQUENCER_PROFILE").as_deref() == Ok("fake-mainnet"))
     }
 
     pub fn is_node_event_driven(&self) -> bool {

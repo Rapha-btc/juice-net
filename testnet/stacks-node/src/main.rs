@@ -132,9 +132,9 @@ fn main() {
     };
 
     let conf = Config::from_config_file(config_file);
-    debug!("node configuration {:?}", &conf.node);
-    debug!("burnchain configuration {:?}", &conf.burnchain);
-    debug!("connection configuration {:?}", &conf.connection_options);
+    // Configuration includes private keys, seed bytes and authentication tokens.
+    debug!("Node configured"; "rpc_bind" => &conf.node.rpc_bind,
+        "p2p_bind" => &conf.node.p2p_bind, "chain_id" => conf.node.chain_id);
 
     let mut run_loop = neon::RunLoop::new(conf);
     run_loop.start(None, mine_start.unwrap_or(0));

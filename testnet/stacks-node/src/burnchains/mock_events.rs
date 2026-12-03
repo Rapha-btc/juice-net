@@ -184,7 +184,35 @@ impl MockBlockDownloader {
 
 impl MockController {
     pub fn has_staged_commit() -> bool {
+        if crate::local_sequencer::enabled() {
+            return crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .staged()
+                .expect("Journal read failed")
+                .is_some();
+        }
         NEXT_COMMIT_AND_WTIHDRAWAL_ROOT.lock().unwrap().is_some()
+    }
+    pub fn restore_sequencer(&mut self) {
+        let state = crate::local_sequencer::state();
+        let store = state.lock().unwrap();
+        let last = store.last_slot().expect("Journal read failed");
+        // First slot is special because an empty inherited indexer reports height 2.
+        if last >= 1 {
+            self.indexer
+                .get_channel()
+                .push_block(store.slot(1).unwrap())
+                .expect("Slot replay failed");
+        }
+        let next = self.indexer.get_headers_height().unwrap();
+        for height in next..=last {
+            self.indexer
+                .get_channel()
+                .push_block(store.slot(height).unwrap())
+                .expect("Slot replay failed");
+        }
+        *self.next_burn_block.lock().unwrap() = last + 1;
     }
     pub fn new(config: Config, coordinator: CoordinatorChannels) -> MockController {
         let contract_identifier = config.burnchain.contract_identifier.clone();
@@ -225,48 +253,61 @@ impl MockController {
         let mut next_commit_and_withdrawal_root =
             self.next_commit_and_withdrawal_root.lock().unwrap();
 
-        let tx_event =
-            next_commit_and_withdrawal_root
-                .take()
-                .map(|(next_commit, next_withdrawal_root)| {
-                    let mocked_txid = make_mock_txid(&next_commit);
-                    let topic = "print".into();
-                    let contract_identifier = self.contract_identifier.clone();
-                    let value = TupleData::from_data(vec![
-                        (
-                            "event".try_into().expect("valid Clarity name"),
-                            ClarityValue::string_ascii_from_bytes(
-                                "block-commit".as_bytes().to_vec(),
-                            )
-                            .unwrap(),
-                        ),
-                        (
-                            "block-commit".try_into().expect("valid Clarity name"),
-                            ClarityValue::buff_from(next_commit.0.to_vec()).unwrap(),
-                        ),
-                        (
-                            "withdrawal-root".try_into().expect("valid Clarity name"),
-                            ClarityValue::buff_from(next_withdrawal_root.as_bytes().to_vec())
-                                .unwrap(),
-                        ),
-                    ])
-                    .expect("Should be a legal Clarity tuple")
-                    .into();
+        let durable = if crate::local_sequencer::enabled() {
+            crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .staged()
+                .expect("Journal read failed")
+        } else {
+            None
+        };
+        let commitment = if crate::local_sequencer::enabled() {
+            durable.as_ref().map(|c| {
+                (
+                    BlockHeaderHash::from_hex(&c.hash).unwrap(),
+                    Sha512Trunc256Sum::from_hex(&c.root).unwrap(),
+                )
+            })
+        } else {
+            next_commit_and_withdrawal_root.take()
+        };
+        let tx_event = commitment.map(|(next_commit, next_withdrawal_root)| {
+            let mocked_txid = make_mock_txid(&next_commit);
+            let topic = "print".into();
+            let contract_identifier = self.contract_identifier.clone();
+            let value = TupleData::from_data(vec![
+                (
+                    "event".try_into().expect("valid Clarity name"),
+                    ClarityValue::string_ascii_from_bytes("block-commit".as_bytes().to_vec())
+                        .unwrap(),
+                ),
+                (
+                    "block-commit".try_into().expect("valid Clarity name"),
+                    ClarityValue::buff_from(next_commit.0.to_vec()).unwrap(),
+                ),
+                (
+                    "withdrawal-root".try_into().expect("valid Clarity name"),
+                    ClarityValue::buff_from(next_withdrawal_root.as_bytes().to_vec()).unwrap(),
+                ),
+            ])
+            .expect("Should be a legal Clarity tuple")
+            .into();
 
-                    let contract_event = Some(ContractEvent {
-                        topic,
-                        contract_identifier,
-                        value,
-                    });
+            let contract_event = Some(ContractEvent {
+                topic,
+                contract_identifier,
+                value,
+            });
 
-                    NewBlockTxEvent {
-                        txid: mocked_txid,
-                        event_index: 0,
-                        committed: true,
-                        event_type: TxEventType::ContractEvent,
-                        contract_event,
-                    }
-                });
+            NewBlockTxEvent {
+                txid: mocked_txid,
+                event_index: 0,
+                committed: true,
+                event_type: TxEventType::ContractEvent,
+                contract_event,
+            }
+        });
 
         let effective_parent = match specify_parent {
             Some(parent) => parent,
@@ -276,12 +317,16 @@ impl MockController {
             { StacksBlockId(make_mock_byte_string(effective_parent.try_into().unwrap())) };
 
         let parent_result = self.burn_block_to_height.get(&effective_parent);
-        let parent_block_height = match parent_result {
-            Some(parent_height) => *parent_height,
-            None => {
-                // The only node whose height has a default is 0.
-                assert_eq!(0, effective_parent);
-                0
+        let parent_block_height = if crate::local_sequencer::enabled() {
+            effective_parent
+        } else {
+            match parent_result {
+                Some(parent_height) => *parent_height,
+                None => {
+                    // The only node whose height has a default is 0.
+                    assert_eq!(0, effective_parent);
+                    0
+                }
             }
         };
         let block_height = parent_block_height + 1;
@@ -289,10 +334,7 @@ impl MockController {
         let index_block_hash =
             StacksBlockId(make_mock_byte_string(this_burn_block.try_into().unwrap()));
 
-        let mut events: Vec<_> = tx_event.into_iter().collect();
-        if crate::local_sequencer::enabled() {
-            events.extend(crate::local_sequencer::take_deposits());
-        }
+        let events: Vec<_> = tx_event.into_iter().collect();
         let new_block = NewBlock {
             block_time: None,
             block_height,
@@ -306,10 +348,21 @@ impl MockController {
             events,
         };
 
-        self.burn_block_to_height
-            .insert(this_burn_block, block_height);
-        self.burn_block_to_parent
-            .insert(this_burn_block, effective_parent);
+        let new_block = if crate::local_sequencer::enabled() {
+            crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .save_slot(new_block, durable.as_ref())
+                .expect("Slot fsync failed")
+        } else {
+            new_block
+        };
+        if !crate::local_sequencer::enabled() {
+            self.burn_block_to_height
+                .insert(this_burn_block, block_height);
+            self.burn_block_to_parent
+                .insert(this_burn_block, effective_parent);
+        }
 
         info!("Layer 1 block mined";
             "block_height" => new_block.block_height,
@@ -439,13 +492,25 @@ impl BurnchainController for MockController {
     fn submit_commit(
         &mut self,
         committed_block_hash: BlockHeaderHash,
-        _committed_block_height: u64,
+        committed_block_height: u64,
         _target_block: BurnchainHeaderHash,
         _target_block_height: u64,
         withdrawal_merkle_root: Sha512Trunc256Sum,
         _signatures: Vec<ClaritySignature>,
         _op_signer: &mut BurnchainOpSigner,
     ) -> Result<Txid, Error> {
+        if crate::local_sequencer::enabled() {
+            crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .stage(&crate::local_sequencer::store::Commit {
+                    height: committed_block_height,
+                    hash: committed_block_hash.to_string(),
+                    root: withdrawal_merkle_root.to_string(),
+                })
+                .map_err(|e| Error::RPCError(e.to_string()))?;
+            return Ok(make_mock_txid(&committed_block_hash));
+        }
         let mut next_commit_and_withdrawal_root =
             self.next_commit_and_withdrawal_root.lock().unwrap();
         let mocked_txid = make_mock_txid(&committed_block_hash);

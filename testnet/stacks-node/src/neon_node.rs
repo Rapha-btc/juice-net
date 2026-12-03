@@ -62,6 +62,7 @@ use stacks::monitoring;
 
 pub const RELAYER_MAX_BUFFER: usize = 100;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AssembledAnchorBlock {
     parent_consensus_hash: ConsensusHash,
     my_burn_hash: BurnchainHeaderHash,
@@ -841,6 +842,59 @@ fn spawn_miner_relayer(
         BlockHeaderHash,
         (AssembledAnchorBlock, Secp256k1PrivateKey),
     > = HashMap::new();
+
+    if crate::local_sequencer::enabled() {
+        // A virtual sortition may have been journaled before this process died.
+        // Recover the exact block body, never mine a replacement at that height.
+        let processed = chainstate
+            .get_stacks_chain_tip(&sortdb)
+            .expect("Cannot read recovered L2 tip")
+            .map(|tip| tip.height)
+            .unwrap_or(0);
+        let rows: Vec<(String, Option<u64>)> = {
+            let shared = crate::local_sequencer::state();
+            let store = shared.lock().unwrap();
+            let mut q = store.db.prepare("SELECT c.body,p.slot FROM proposals p JOIN candidates c ON c.hash=p.hash WHERE p.height>?1 ORDER BY p.height").unwrap();
+            let rows = q
+                .query_map([processed], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            rows
+        };
+        let tip = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
+        for (body, slot) in rows {
+            let block: AssembledAnchorBlock = serde_json::from_str(&body).unwrap();
+            if let Some(slot) = slot.filter(|slot| *slot <= tip.block_height) {
+                let snapshot = SortitionDB::get_ancestor_snapshot(
+                    &sortdb.index_conn(),
+                    slot,
+                    &tip.sortition_id,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    snapshot.winning_stacks_block_hash,
+                    block.anchored_block.block_hash()
+                );
+                assert!(inner_process_tenure(
+                    &block.anchored_block,
+                    &snapshot.consensus_hash,
+                    &block.parent_consensus_hash,
+                    &mut sortdb,
+                    &mut chainstate,
+                    &coord_comms
+                )
+                .expect("Cannot recover durable anchor"));
+            } else {
+                // Microblocks are disabled; this ephemeral key is never used.
+                last_mined_blocks.insert(
+                    block.anchored_block.block_hash(),
+                    (block, Secp256k1PrivateKey::random()),
+                );
+            }
+        }
+    }
 
     let mut burnchain_controller = config
         .make_burnchain_controller(coord_comms.clone())
@@ -1886,6 +1940,34 @@ impl StacksNode {
             "tip_burn_block_height" => burn_block.block_height,
             "tip_burn_block_sortition_id" => %burn_block.sortition_id,
         );
+
+        if crate::local_sequencer::enabled() {
+            let shared = crate::local_sequencer::state();
+            let mut store = shared.lock().unwrap();
+            store.healthy().expect("Sequencer halted");
+            let body = serde_json::to_string(&AssembledAnchorBlock {
+                parent_consensus_hash: parent_consensus_hash.clone(),
+                my_burn_hash: burn_block.burn_header_hash.clone(),
+                anchored_block: anchored_block.clone(),
+            })
+            .unwrap();
+            // Body fsync precedes proposal fsync. An orphan body is harmless;
+            // a durable proposal can never refer to a missing body.
+            store
+                .db
+                .execute(
+                    "INSERT OR IGNORE INTO candidates VALUES (?1,?2)",
+                    rusqlite::params![committed_block_hash.to_string(), body],
+                )
+                .unwrap();
+            store
+                .stage(&crate::local_sequencer::store::Commit {
+                    height: block_height,
+                    hash: committed_block_hash.to_string(),
+                    root: withdrawal_merkle_root.to_string(),
+                })
+                .expect("Cannot persist anchor proposal");
+        }
 
         let res = burnchain_controller.submit_commit(
             committed_block_hash,

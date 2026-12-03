@@ -1,80 +1,41 @@
-//! Opt-in single-process sequencing experiment; RPC/P2P are loopback-bound.
-//! The inherited L1 event receiver still requires network isolation.
-//! Virtual slots drive the existing full-block validator; these are NOT L1 blocks.
-//! L1 checkpoint submission is deliberately outside the mining critical path.
+//! Single-operator sequencer. Virtual full-anchor slots are distinct from L1.
+//! SQLite journal is authoritative; the inherited indexer is replayed on restart.
+pub mod committer;
+pub mod store;
 use crate::{burnchains::mock_events::MockController, Config};
-use stacks::burnchains::events::{NewBlock, NewBlockTxEvent};
+use stacks::burnchains::events::NewBlock;
 use stacks::burnchains::indexer::BurnchainChannel;
 use stacks::burnchains::Error;
 use stacks::chainstate::coordinator::comm::CoordinatorChannels;
-use stacks::types::chainstate::StacksBlockId;
-use stacks::vm::{types::QualifiedContractIdentifier, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
+use store::{Policy, Store};
 lazy_static! {
-    static ref DEPOSITS: Mutex<Vec<NewBlockTxEvent>> = Mutex::new(Vec::new());
+    static ref STATE: Mutex<Option<Arc<Mutex<Store>>>> = Mutex::new(None);
 }
 pub fn enabled() -> bool {
     cfg!(feature = "juice-local-sequencer")
         && std::env::var("JUICE_LOCAL_SEQUENCER").as_deref() == Ok("1")
 }
-pub fn take_deposits() -> Vec<NewBlockTxEvent> {
-    std::mem::take(&mut *DEPOSITS.lock().unwrap())
+pub fn state() -> Arc<Mutex<Store>> {
+    STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .expect("Sequencer journal not initialized")
+        .clone()
 }
 pub struct DepositChannel {
-    contract: QualifiedContractIdentifier,
-    cursor: Mutex<Option<(u64, StacksBlockId)>>,
+    state: Arc<Mutex<Store>>,
 }
 impl BurnchainChannel for DepositChannel {
     fn push_block(&self, b: NewBlock) -> Result<(), Error> {
-        let mut cursor = self.cursor.lock().unwrap();
-        if let Some((height, hash)) = cursor.as_ref() {
-            if b.block_height == *height && b.index_block_hash == *hash {
-                return Ok(());
-            }
-            if b.block_height != height + 1 || b.parent_index_block_hash != *hash {
-                return Err(Error::DownloadError("Local sequencer requires contiguous L1 events; reorg/replay recovery is not implemented".into()));
-            }
-        }
-        let mut deposits = DEPOSITS.lock().unwrap();
-        for event in b.events {
-            if !event.committed {
-                continue;
-            }
-            let is_deposit = event
-                .contract_event
-                .as_ref()
-                .map(|ce| {
-                    if ce.contract_identifier != self.contract {
-                        return false;
-                    }
-                    match &ce.value {
-                        Value::Tuple(t) => [
-                            "deposit-stx",
-                            "deposit-ft",
-                            "deposit-nft",
-                            "register-contract",
-                        ]
-                        .iter()
-                        .any(|name| {
-                            t.data_map.get("event")
-                                == Some(
-                                    &Value::string_ascii_from_bytes(name.as_bytes().to_vec())
-                                        .unwrap(),
-                                )
-                        }),
-                        _ => false,
-                    }
-                })
-                .unwrap_or(false);
-            if is_deposit {
-                deposits.push(event);
-            }
-        }
-        *cursor = Some((b.block_height, b.index_block_hash));
-        Ok(())
+        self.state
+            .lock()
+            .unwrap()
+            .ingest(b)
+            .map_err(|e| Error::DownloadError(e.to_string()))
     }
 }
 pub fn start(
@@ -84,40 +45,100 @@ pub fn start(
 ) -> Arc<dyn BurnchainChannel> {
     assert!(enabled());
     assert_eq!(config.burnchain.chain, "mockstack");
-    assert!(!config.is_mainnet());
+    // Mainnet-formatted principals are needed to spend SP deposits on L2.
+    // Replay isolation still comes from the distinct subnet chain ID.
     assert!(config.node.rpc_bind.starts_with("127.0.0.1:"));
     assert!(config.node.p2p_bind.starts_with("127.0.0.1:"));
-    assert!(
-        !config.node.mine_microblocks,
-        "microblocks must be disabled"
-    );
-    // Deliberately fail closed on restarts: L1 cursor replay and slot recovery need a durable protocol.
-    let marker = std::path::Path::new(&config.node.working_dir).join("juice-sequencer-started");
+    assert!(!config.node.mine_microblocks);
     std::fs::create_dir_all(&config.node.working_dir).unwrap();
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(marker)
-        .expect("Use a fresh local sequencer data directory; restart recovery is not implemented");
+    let fake_mainnet = std::env::var("JUICE_SEQUENCER_PROFILE").as_deref() == Ok("fake-mainnet");
+    if fake_mainnet {
+        for k in [
+            "JUICE_L1_START_HEIGHT",
+            "JUICE_L1_START_HASH",
+            "JUICE_OBSERVER_TOKEN_FILE",
+            "JUICE_L1_KEY_FILE",
+            "JUICE_L1_RPC",
+        ] {
+            assert!(std::env::var(k).is_ok(), "Missing {}", k);
+        }
+    }
+    let policy = Policy {
+        l2_mainnet: config.is_mainnet(),
+        l2_chain_id: config.node.chain_id,
+        contract: config.burnchain.contract_identifier.to_string(),
+        confirmations: std::env::var("JUICE_L1_CONFIRMATIONS")
+            .unwrap_or("12".into())
+            .parse()
+            .unwrap(),
+        start_height: std::env::var("JUICE_L1_START_HEIGHT")
+            .unwrap_or("0".into())
+            .parse()
+            .unwrap(),
+        start_hash: std::env::var("JUICE_L1_START_HASH")
+            .unwrap_or("00".repeat(32))
+            .trim_start_matches("0x")
+            .to_ascii_lowercase(),
+    };
+    assert!(
+        policy.start_hash.len() == 64 && policy.start_hash.bytes().all(|b| b.is_ascii_hexdigit())
+    );
+    if fake_mainnet {
+        assert!(policy.confirmations >= 6);
+    }
+    let path = std::path::Path::new(&config.node.working_dir).join("juice-sequencer.sqlite");
+    // Old experimental directories cannot be safely inferred: they had no deposit journal.
+    assert!(
+        path.exists()
+            || !std::path::Path::new(&config.node.working_dir)
+                .join("juice-sequencer-started")
+                .exists(),
+        "Legacy experimental directory needs explicit migration/replay"
+    );
+    let state = Arc::new(Mutex::new(
+        Store::open(&path, policy).expect("Cannot open sequencer journal"),
+    ));
+    *STATE.lock().unwrap() = Some(state.clone());
     let ms: u64 = std::env::var("JUICE_SLOT_MS")
-        .unwrap_or_else(|_| "500".into())
+        .unwrap_or("500".into())
         .parse()
         .unwrap();
     assert!((100..=60000).contains(&ms));
     let mut slots = MockController::new(config.clone(), coordinator);
+    slots.restore_sequencer();
+    if std::env::var("JUICE_L1_KEY_FILE").is_ok() {
+        committer::spawn(config.clone(), running.clone());
+    }
     std::thread::Builder::new()
         .name("juice-slots".into())
         .spawn(move || {
-            slots.next_block(None); // bootstrap one virtual slot
+            if state.lock().unwrap().last_slot().unwrap() == 0 {
+                slots.next_block(None);
+            }
             let period = Duration::from_millis(ms);
             let mut deadline = Instant::now() + period;
             while running.load(Ordering::SeqCst) {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                if MockController::has_staged_commit() {
+                let healthy = state.lock().unwrap().healthy().is_ok();
+                let max: u64 = std::env::var("JUICE_MAX_UNCOMMITTED")
+                    .unwrap_or("200".into())
+                    .parse()
+                    .unwrap();
+                let backlog: u64 = state
+                    .lock()
+                    .unwrap()
+                    .db
+                    .query_row(
+                        "SELECT COUNT(*) FROM proposals WHERE confirmed=0",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let capped = std::env::var("JUICE_L1_KEY_FILE").is_ok() && backlog >= max;
+                if healthy && !capped && MockController::has_staged_commit() {
                     slots.next_block(None);
                 }
                 deadline += period;
-                // No catch-up burst when the host was stalled.
                 if deadline < Instant::now() {
                     deadline = Instant::now() + period;
                 }
@@ -125,74 +146,6 @@ pub fn start(
         })
         .unwrap();
     Arc::new(DepositChannel {
-        contract: config.burnchain.contract_identifier.clone(),
-        cursor: Mutex::new(None),
+        state: self::state(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use stacks::burnchains::events::{ContractEvent, TxEventType};
-    use stacks::burnchains::Txid;
-    use stacks::vm::types::TupleData;
-
-    #[test]
-    fn deposit_cursor_rejects_gaps_reorgs_and_duplicate_credit() {
-        let contract =
-            QualifiedContractIdentifier::parse("ST000000000000000000002AMW42H.bridge").unwrap();
-        let event = |name: &str, committed, contract_identifier| NewBlockTxEvent {
-            txid: Txid([1; 32]),
-            event_index: 0,
-            committed,
-            event_type: TxEventType::ContractEvent,
-            contract_event: Some(ContractEvent {
-                contract_identifier,
-                topic: "print".into(),
-                value: Value::Tuple(
-                    TupleData::from_data(vec![(
-                        "event".try_into().expect("valid test name"),
-                        Value::string_ascii_from_bytes(name.as_bytes().to_vec()).unwrap(),
-                    )])
-                    .unwrap(),
-                ),
-            }),
-        };
-        let channel = DepositChannel {
-            contract: contract.clone(),
-            cursor: Mutex::new(None),
-        };
-        take_deposits();
-        let block = NewBlock {
-            block_time: None,
-            block_height: 20,
-            burn_block_time: 0,
-            index_block_hash: StacksBlockId([20; 32]),
-            parent_index_block_hash: StacksBlockId([19; 32]),
-            events: vec![
-                event("deposit-stx", true, contract.clone()),
-                event("deposit-stx", false, contract.clone()),
-                event("block-commit", true, contract.clone()),
-                event(
-                    "deposit-stx",
-                    true,
-                    QualifiedContractIdentifier::parse("ST000000000000000000002AMW42H.other")
-                        .unwrap(),
-                ),
-            ],
-        };
-        channel.push_block(block.clone()).unwrap();
-        channel.push_block(block.clone()).unwrap();
-        assert_eq!(take_deposits().len(), 1);
-        let mut next = block.clone();
-        next.block_height = 22;
-        assert!(channel.push_block(next.clone()).is_err());
-        next.block_height = 21;
-        next.index_block_hash = StacksBlockId([21; 32]);
-        assert!(channel.push_block(next.clone()).is_err());
-        next.parent_index_block_hash = block.index_block_hash.clone();
-        channel.push_block(next).unwrap();
-        assert!(channel.push_block(block).is_err());
-        assert_eq!(take_deposits().len(), 1);
-    }
 }

@@ -1,0 +1,18 @@
+{
+  "address": "SP709S2JYPCJH1KSTY15ZJS05T9A8V2J1BFQB7W3",
+  "checks": {
+    "confirmed_deposit_once_after_sigkill": true,
+    "ft_credit_and_sp_transaction_survive_second_sigkill": true,
+    "same_tenure_blocks_count_separately": true
+  },
+  "transactions": [
+    {
+      "txid": "011e70e70775fb10996ad2e9954e3db97345d200ee407a1d1e1c7b6c633fb5c1",
+      "address": "SP709S2JYPCJH1KSTY15ZJS05T9A8V2J1BFQB7W3"
+    }
+  ],
+  "initial_height": 2,
+  "final_height": 11,
+  "deposit_rows": 3,
+  "released_l1_height": "8"
+}
