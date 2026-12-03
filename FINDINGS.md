@@ -608,3 +608,32 @@ onward, using the verified index hash at **9,645,104** as the initial checkpoint
 no hash is guessed and no public-chain request was made. Local test deployments
 substitute only the SIP trait principals with local copies; bridge logic/ABI stays
 unchanged in the repository and in the final rehearsal.
+
+
+#### Final canonical local rehearsal (2026-12-03)
+
+The captured observer stream verifies **176 automated commit-block transactions**:
+every target height was strictly in the past, every target hash matched that
+height's Nakamoto index hash, every signer was the configured miner, and no two
+commits executed in one Stacks block. The L2 withdrawal at height **175** was
+registered by transaction
+`0x7648556329161345c0c7cea09700734cd540c55bfda1a813326626a286c54494`
+at L1 height 690. Its root matches the gateway proof. Sanitized evidence is in
+`ops/juice-box/evidence/canonical-commit-result.json`; recovery and isolation
+results are adjacent.
+
+The premature withdrawal executed at L1 height 691 and correctly returned
+**(err 102)**, tx
+`0xd53c269a6399759190b060c9298eb9df0111da6dd875e74f30e5c42edbc06409`.
+**The final payout/replay portion did not complete.** After advancing Bitcoin,
+the local L1 miner stopped at Stacks height 695: current stacks-core reported
+`Fatal network condition: reward set computed with an empty signer set` while
+updating the next reward cycle at burn height 177 (`MiningFailure(PoxNoRewardCycle)`).
+Bitcoin reached 179, but the post-window withdrawal could not execute and the
+harness timed out. This is a local PoX signer-fixture failure, not evidence of a
+successful bridge payout. The next full rehearsal must register/renew the signer
+for the Clarity-6 PoX contract and next reward cycle before advancing the challenge
+window. The canonical bridge was not weakened to make this test pass.
+
+The local containers were stopped after evidence capture. No public-chain RPC,
+deployment, keys, or raw observer archives are included in this evidence commit.

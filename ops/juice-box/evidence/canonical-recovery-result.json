@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "sigkill": true,
+  "full_backlog_before": 200,
+  "pending_txid": "6a4ec5735203b208b461ac50e5e62fe4bab1a97b68c7c11cd73e729fe6ab0e6a",
+  "same_snapshot_state": true,
+  "l2_balance_after": 900,
+  "released_before": 231,
+  "released_after": 233,
+  "halted": null,
+  "snapshot_files": 249
+}

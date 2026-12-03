@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "memory": 8589934592,
+  "memory_swap": 8589934592,
+  "cpus": 2,
+  "untrusted_shim_status": 403,
+  "missing_wrong_token_status": 401,
+  "trusted_callback_status": 200
+}
