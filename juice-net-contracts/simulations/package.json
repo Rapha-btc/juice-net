@@ -1,0 +1,8 @@
+{
+  "name": "juice-net-subnet-stxer",
+  "private": true,
+  "type": "module",
+  "description": "stxer mainnet-fork simulation of juice-net-subnet (nothing is broadcast)",
+  "scripts": { "sim": "node simul-juice-net-subnet.mjs" },
+  "dependencies": { "stxer": "^0.8.0", "@stacks/transactions": "^7.0.0", "c32check": "^2.0.0" }
+}

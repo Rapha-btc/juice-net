@@ -156,6 +156,12 @@ describe("juice-net-subnet: pause, unpause, rollback, admin", () => {
     simnet.mineEmptyBurnBlocks(12);
     call("unpause", []);
     expectErr(withdrawStx(1_000_000, bob, leaf, bob, 4), ERR.INVALID_MERKLE_ROOT);
+    // The miner re-committing the revoked root (its window long passed) must not revive it.
+    simnet.mineEmptyBurnBlocks(1);
+    commit(leaf);
+    simnet.mineEmptyBurnBlocks(7);
+    expect(ro("is-root-revoked", [Cl.bufferFromHex(leaf)])).toStrictEqual(Cl.bool(true));
+    expectErr(withdrawStx(1_000_000, bob, leaf, bob, 4), ERR.INVALID_MERKLE_ROOT);
   });
 
   it("admin transfer is two-step", () => {
