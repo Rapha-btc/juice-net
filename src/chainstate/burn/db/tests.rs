@@ -1,3 +1,4 @@
+use crate::burnchains::Txid;
 use std::sync::mpsc::sync_channel;
 use std::thread;
 
@@ -1435,7 +1436,7 @@ fn test_get_stacks_header_hashes() {
                 assert!(block_hash_opt.is_none());
             } else {
                 assert!(block_hash_opt.is_some());
-                let block_hash = block_hash_opt.unwrap();
+                let block_hash = block_hash_opt.clone().unwrap();
                 assert_eq!(block_hash, BlockHeaderHash([(i as u8); 32]));
             }
             assert_eq!(
@@ -1477,7 +1478,7 @@ fn test_get_stacks_header_hashes() {
                 assert!(block_hash_opt.is_none());
             } else {
                 assert!(block_hash_opt.is_some());
-                let block_hash = block_hash_opt.unwrap();
+                let block_hash = block_hash_opt.clone().unwrap();
                 assert_eq!(block_hash, BlockHeaderHash([(i as u8); 32]));
             }
             assert_eq!(
@@ -1519,7 +1520,7 @@ fn test_get_stacks_header_hashes() {
                 assert!(block_hash_opt.is_none());
             } else {
                 assert!(block_hash_opt.is_some());
-                let block_hash = block_hash_opt.unwrap();
+                let block_hash = block_hash_opt.clone().unwrap();
                 assert_eq!(block_hash, BlockHeaderHash([(i as u8); 32]));
             }
             assert_eq!(
@@ -1559,7 +1560,7 @@ fn test_get_stacks_header_hashes() {
                 assert!(block_hash_opt.is_none());
             } else {
                 assert!(block_hash_opt.is_some());
-                let block_hash = block_hash_opt.unwrap();
+                let block_hash = block_hash_opt.clone().unwrap();
                 assert_eq!(block_hash, BlockHeaderHash([(i as u8); 32]));
             }
             assert_eq!(

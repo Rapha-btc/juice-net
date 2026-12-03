@@ -37,7 +37,6 @@ use rusqlite::blob::Blob;
 use rusqlite::Error as sqlite_error;
 use rusqlite::Row;
 use rusqlite::ToSql;
-use rusqlite::NO_PARAMS;
 
 use rand::prelude::*;
 use rand::thread_rng;
@@ -363,7 +362,8 @@ impl<H: BloomHash + Clone + StacksMessageCodec> BloomCounter<H> {
         hasher: H,
     ) -> Result<BloomCounter<H>, db_error> {
         let sql = format!("CREATE TABLE IF NOT EXISTS {}(counts BLOB NOT NULL, num_bins INTEGER NOT NULL, num_hashes INTEGER NOT NULL, hasher BLOB NOT NULL);", table_name);
-        tx.execute(&sql, NO_PARAMS).map_err(db_error::SqliteError)?;
+        tx.execute(&sql, &[] as &[&dyn rusqlite::ToSql])
+            .map_err(db_error::SqliteError)?;
 
         let (num_bits, num_hashes) = bloom_hash_count(error_rate, max_items);
         let counts_vec = vec![0u8; (num_bits * 4) as usize];
@@ -378,7 +378,7 @@ impl<H: BloomHash + Clone + StacksMessageCodec> BloomCounter<H> {
         tx.execute(&sql, args).map_err(db_error::SqliteError)?;
 
         let sql = format!("SELECT rowid FROM {}", table_name);
-        let counts_rowid: u64 = query_expect_row(&tx, &sql, NO_PARAMS)?
+        let counts_rowid: u64 = query_expect_row(&tx, &sql, &[] as &[&dyn rusqlite::ToSql])?
             .expect("BUG: inserted bloom counter but can't find row ID");
 
         Ok(BloomCounter {
@@ -392,9 +392,9 @@ impl<H: BloomHash + Clone + StacksMessageCodec> BloomCounter<H> {
 
     pub fn try_load(conn: &DBConn, table_name: &str) -> Result<Option<BloomCounter<H>>, db_error> {
         let sql = format!("SELECT rowid,* FROM {}", table_name);
-        let result = conn.query_row_and_then(&sql, NO_PARAMS, |row| {
+        let result = conn.query_row_and_then(&sql, &[] as &[&dyn rusqlite::ToSql], |row| {
             let mut hasher_blob = row
-                .get_raw("hasher")
+                .get_ref_unwrap("hasher")
                 .as_blob()
                 .expect("Unable to read hasher as blob");
             let hasher =
@@ -428,8 +428,8 @@ impl<H: BloomHash + Clone + StacksMessageCodec> BloomCounter<H> {
         readwrite: bool,
     ) -> Result<Blob<'a>, db_error> {
         let blob = conn.blob_open(
-            rusqlite::DatabaseName::Main,
-            &self.table_name,
+            "main",
+            self.table_name.as_str(),
             "counts",
             self.counts_rowid.into(),
             !readwrite,
@@ -625,7 +625,7 @@ pub mod test {
         }
         let open_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
 
-        let conn = DBConn::open_with_flags(&db_path, open_flags).unwrap();
+        let mut conn = DBConn::open_with_flags(&db_path, open_flags).unwrap();
 
         conn.busy_handler(Some(tx_busy_handler)).unwrap();
         sql_pragma(&conn, "journal_mode", &"WAL".to_string()).unwrap();

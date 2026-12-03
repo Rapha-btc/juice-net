@@ -999,7 +999,7 @@ fn spawn_miner_relayer(
                                     &consensus_hash, &block_header_hash, StacksBlockHeader::make_index_block_hash(&consensus_hash, &block_header_hash)
                                 );
 
-                                miner_tip = Some((ch, bh, microblock_privkey));
+                                miner_tip = Some((ch.clone(), bh.clone(), microblock_privkey.clone()));
                                 let parent_index_hash = StacksBlockHeader::make_index_block_hash(&ch, &bh);
                                 let cost_so_far = StacksChainState::get_stacks_block_anchored_cost(
                                     chainstate.db(),
@@ -1741,7 +1741,7 @@ impl StacksNode {
                 &stacks_parent_header,
                 parent_block_total_burn,
                 VRFProof::empty(),
-                mblock_pubkey_hash,
+                mblock_pubkey_hash.clone(),
                 &coinbase_tx,
                 config.make_block_builder_settings(0, false),
                 Some(event_dispatcher),
@@ -1753,7 +1753,7 @@ impl StacksNode {
                 &stacks_parent_header,
                 parent_block_total_burn,
                 VRFProof::empty(),
-                mblock_pubkey_hash,
+                mblock_pubkey_hash.clone(),
                 &coinbase_tx,
                 Some(event_dispatcher),
             )
@@ -1786,7 +1786,7 @@ impl StacksNode {
         let committed_block_hash = anchored_block.block_hash();
         let target_burn_hash = burn_block.burn_header_hash.clone();
         let target_burn_height = burn_block.block_height;
-        let withdrawal_merkle_root = anchored_block.header.withdrawal_merkle_root;
+        let withdrawal_merkle_root = anchored_block.header.withdrawal_merkle_root.clone();
 
         let mut op_signer = keychain.generate_op_signer();
         let required_signatures = burnchain_controller.commit_required_signatures();

@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::ASTRules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -18,21 +19,17 @@ use crate::chainstate::stacks::index::storage::TrieFileStorage;
 use crate::clarity_vm::clarity::ClarityInstance;
 use crate::clarity_vm::tests::costs::get_simple_test;
 use crate::clarity_vm::tests::simple_tests::with_marfed_environment;
-use clarity::vm::ast::ASTRules;
 use clarity::vm::clarity::TransactionConnection;
-use clarity::vm::contexts::Environment;
 use clarity::vm::contexts::{AssetMap, AssetMapEntry, GlobalContext, OwnedEnvironment};
 use clarity::vm::contracts::Contract;
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::database::{ClarityDatabase, NULL_BURN_STATE_DB, NULL_HEADER_DB};
-use clarity::vm::errors::{CheckErrors, Error, RuntimeErrorType};
+use clarity::vm::errors::{RuntimeError, StaticCheckErrorKind, VmExecutionError as Error};
 use clarity::vm::execute as vm_execute;
 use clarity::vm::functions::NativeFunctions;
 use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::test_util::{TEST_BURN_STATE_DB, TEST_HEADER_DB};
-use clarity::vm::tests::{
-    execute, symbols_from_values, with_memory_environment, UnitTestBurnStateDB,
-};
+use clarity::vm::tests::{execute, UnitTestBurnStateDB};
 use clarity::vm::types::{
     AssetIdentifier, PrincipalData, QualifiedContractIdentifier, ResponseData, Value,
 };
@@ -86,16 +83,20 @@ pub fn test_tracked_costs(
         prog
     );
 
-    let self_contract_id = QualifiedContractIdentifier::new(p1_principal.clone(), "self".into());
-    let other_contract_id =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "contract-other".into());
-    let trait_contract_id =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "contract-trait".into());
+    let self_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "self".try_into().expect("valid test name"),
+    );
+    let other_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "contract-other".try_into().expect("valid test name"),
+    );
+    let trait_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "contract-trait".try_into().expect("valid test name"),
+    );
 
-    let burn_state_db = UnitTestBurnStateDB {
-        epoch_id: epoch,
-        ast_rules: ASTRules::PrecheckSize,
-    };
+    let burn_state_db = UnitTestBurnStateDB { epoch_id: epoch };
     clarity_instance
         .begin_test_genesis_block(
             &StacksBlockId::sentinel(),
@@ -132,7 +133,7 @@ pub fn test_tracked_costs(
         );
 
         assert_eq!(
-            conn.with_clarity_db_readonly(|db| db.get_clarity_epoch_version()),
+            conn.with_clarity_db_readonly(|db| db.get_clarity_epoch_version().unwrap()),
             epoch
         );
 
@@ -231,7 +232,7 @@ fn epoch_21_test_all(use_mainnet: bool, version: ClarityVersion) {
     let baseline = test_tracked_costs("1", use_mainnet, StacksEpochId::Epoch21, version);
 
     for f in NativeFunctions::ALL.iter() {
-        if version < f.get_version() {
+        if version < f.get_min_version() {
             continue;
         }
 
@@ -262,7 +263,7 @@ fn epoch_205_test_all(use_mainnet: bool) {
     );
 
     for f in NativeFunctions::ALL.iter() {
-        if f.get_version() == ClarityVersion::Clarity1 {
+        if f.get_min_version() == ClarityVersion::Clarity1 {
             let test = get_simple_test(f);
             let cost = test_tracked_costs(
                 test,

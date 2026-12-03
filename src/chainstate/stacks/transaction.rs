@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::build_ast_with_rules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -24,7 +25,6 @@ use crate::chainstate::stacks::*;
 use crate::core::*;
 use crate::net::Error as net_error;
 use crate::types::StacksPublicKeyBuffer;
-use clarity::vm::ast::build_ast_with_rules;
 use clarity::vm::representations::{ClarityName, ContractName};
 use clarity::vm::types::serialization::SerializationError as clarity_serialization_error;
 use clarity::vm::types::{QualifiedContractIdentifier, StandardPrincipalData};
@@ -120,6 +120,11 @@ fn ClarityVersion_consensus_serialize<W: Write>(
     match version {
         ClarityVersion::Clarity1 => write_next(fd, &1u8),
         ClarityVersion::Clarity2 => write_next(fd, &2u8),
+        ClarityVersion::Clarity3 => write_next(fd, &3u8),
+        ClarityVersion::Clarity4 => write_next(fd, &4u8),
+        ClarityVersion::Clarity5 => write_next(fd, &5u8),
+        ClarityVersion::Clarity6 => write_next(fd, &6u8),
+        ClarityVersion::Clarity7 => write_next(fd, &7u8),
     }
 }
 
@@ -130,6 +135,11 @@ fn ClarityVersion_consensus_deserialize<R: Read>(
     match version_byte {
         1u8 => Ok(ClarityVersion::Clarity1),
         2u8 => Ok(ClarityVersion::Clarity2),
+        3u8 => Ok(ClarityVersion::Clarity3),
+        4u8 => Ok(ClarityVersion::Clarity4),
+        5u8 => Ok(ClarityVersion::Clarity5),
+        6u8 => Ok(ClarityVersion::Clarity6),
+        7u8 => Ok(ClarityVersion::Clarity7),
         _ => Err(codec_error::DeserializeError(format!(
             "Unrecognized ClarityVersion byte {}",
             &version_byte
@@ -286,161 +296,6 @@ impl TransactionPayload {
     }
 }
 
-impl StacksMessageCodec for AssetInfo {
-    fn consensus_serialize<W: Write>(&self, fd: &mut W) -> Result<(), codec_error> {
-        write_next(fd, &self.contract_address)?;
-        write_next(fd, &self.contract_name)?;
-        write_next(fd, &self.asset_name)?;
-        Ok(())
-    }
-
-    fn consensus_deserialize<R: Read>(fd: &mut R) -> Result<AssetInfo, codec_error> {
-        let contract_address: StacksAddress = read_next(fd)?;
-        let contract_name: ContractName = read_next(fd)?;
-        let asset_name: ClarityName = read_next(fd)?;
-        Ok(AssetInfo {
-            contract_address,
-            contract_name,
-            asset_name,
-        })
-    }
-}
-
-impl StacksMessageCodec for PostConditionPrincipal {
-    fn consensus_serialize<W: Write>(&self, fd: &mut W) -> Result<(), codec_error> {
-        match *self {
-            PostConditionPrincipal::Origin => {
-                write_next(fd, &(PostConditionPrincipalID::Origin as u8))?;
-            }
-            PostConditionPrincipal::Standard(ref address) => {
-                write_next(fd, &(PostConditionPrincipalID::Standard as u8))?;
-                write_next(fd, address)?;
-            }
-            PostConditionPrincipal::Contract(ref address, ref contract_name) => {
-                write_next(fd, &(PostConditionPrincipalID::Contract as u8))?;
-                write_next(fd, address)?;
-                write_next(fd, contract_name)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn consensus_deserialize<R: Read>(fd: &mut R) -> Result<PostConditionPrincipal, codec_error> {
-        let principal_id: u8 = read_next(fd)?;
-        let principal = match principal_id {
-            x if x == PostConditionPrincipalID::Origin as u8 => PostConditionPrincipal::Origin,
-            x if x == PostConditionPrincipalID::Standard as u8 => {
-                let addr: StacksAddress = read_next(fd)?;
-                PostConditionPrincipal::Standard(addr)
-            }
-            x if x == PostConditionPrincipalID::Contract as u8 => {
-                let addr: StacksAddress = read_next(fd)?;
-                let contract_name: ContractName = read_next(fd)?;
-                PostConditionPrincipal::Contract(addr, contract_name)
-            }
-            _ => {
-                return Err(codec_error::DeserializeError(format!(
-                    "Failed to parse transaction: unknown post condition principal ID {}",
-                    principal_id
-                )));
-            }
-        };
-        Ok(principal)
-    }
-}
-
-impl StacksMessageCodec for TransactionPostCondition {
-    fn consensus_serialize<W: Write>(&self, fd: &mut W) -> Result<(), codec_error> {
-        match *self {
-            TransactionPostCondition::STX(ref principal, ref fungible_condition, ref amount) => {
-                write_next(fd, &(AssetInfoID::STX as u8))?;
-                write_next(fd, principal)?;
-                write_next(fd, &(*fungible_condition as u8))?;
-                write_next(fd, amount)?;
-            }
-            TransactionPostCondition::Fungible(
-                ref principal,
-                ref asset_info,
-                ref fungible_condition,
-                ref amount,
-            ) => {
-                write_next(fd, &(AssetInfoID::FungibleAsset as u8))?;
-                write_next(fd, principal)?;
-                write_next(fd, asset_info)?;
-                write_next(fd, &(*fungible_condition as u8))?;
-                write_next(fd, amount)?;
-            }
-            TransactionPostCondition::Nonfungible(
-                ref principal,
-                ref asset_info,
-                ref asset_value,
-                ref nonfungible_condition,
-            ) => {
-                write_next(fd, &(AssetInfoID::NonfungibleAsset as u8))?;
-                write_next(fd, principal)?;
-                write_next(fd, asset_info)?;
-                write_next(fd, asset_value)?;
-                write_next(fd, &(*nonfungible_condition as u8))?;
-            }
-        };
-        Ok(())
-    }
-
-    fn consensus_deserialize<R: Read>(fd: &mut R) -> Result<TransactionPostCondition, codec_error> {
-        let asset_info_id: u8 = read_next(fd)?;
-        let postcond = match asset_info_id {
-            x if x == AssetInfoID::STX as u8 => {
-                let principal: PostConditionPrincipal = read_next(fd)?;
-                let condition_u8: u8 = read_next(fd)?;
-                let amount: u64 = read_next(fd)?;
-
-                let condition_code = FungibleConditionCode::from_u8(condition_u8).ok_or(
-                    codec_error::DeserializeError(format!(
-                    "Failed to parse transaction: Failed to parse STX fungible condition code {}",
-                    condition_u8
-                )),
-                )?;
-
-                TransactionPostCondition::STX(principal, condition_code, amount)
-            }
-            x if x == AssetInfoID::FungibleAsset as u8 => {
-                let principal: PostConditionPrincipal = read_next(fd)?;
-                let asset: AssetInfo = read_next(fd)?;
-                let condition_u8: u8 = read_next(fd)?;
-                let amount: u64 = read_next(fd)?;
-
-                let condition_code = FungibleConditionCode::from_u8(condition_u8).ok_or(
-                    codec_error::DeserializeError(format!(
-                    "Failed to parse transaction: Failed to parse FungibleAsset condition code {}",
-                    condition_u8
-                )),
-                )?;
-
-                TransactionPostCondition::Fungible(principal, asset, condition_code, amount)
-            }
-            x if x == AssetInfoID::NonfungibleAsset as u8 => {
-                let principal: PostConditionPrincipal = read_next(fd)?;
-                let asset: AssetInfo = read_next(fd)?;
-                let asset_value: Value = read_next(fd)?;
-                let condition_u8: u8 = read_next(fd)?;
-
-                let condition_code = NonfungibleConditionCode::from_u8(condition_u8)
-                    .ok_or(codec_error::DeserializeError(format!("Failed to parse transaction: Failed to parse NonfungibleAsset condition code {}", condition_u8)))?;
-
-                TransactionPostCondition::Nonfungible(principal, asset, asset_value, condition_code)
-            }
-            _ => {
-                return Err(codec_error::DeserializeError(format!(
-                    "Failed to aprse transaction: unknown asset info ID {}",
-                    asset_info_id
-                )));
-            }
-        };
-
-        Ok(postcond)
-    }
-}
-
 impl StacksTransaction {
     pub fn tx_len(&self) -> u64 {
         let mut tx_bytes = vec![];
@@ -517,6 +372,9 @@ impl StacksTransaction {
             }
             x if x == TransactionPostConditionMode::Deny as u8 => {
                 TransactionPostConditionMode::Deny
+            }
+            x if x == TransactionPostConditionMode::Originator as u8 => {
+                TransactionPostConditionMode::Originator
             }
             _ => {
                 warn!("Invalid tx: invalid post condition mode");
@@ -1492,10 +1350,8 @@ mod test {
             ),
             TransactionPayload::SmartContract(..) => {
                 TransactionPayload::ContractCall(TransactionContractCall {
-                    address: StacksAddress {
-                        version: 1,
-                        bytes: Hash160([0xff; 20]),
-                    },
+                    address: StacksAddress::new(1, Hash160([0xff; 20]))
+                        .expect("valid test address"),
                     contract_name: ContractName::try_from("hello-world").unwrap(),
                     function_name: ClarityName::try_from("hello-function").unwrap(),
                     function_args: vec![Value::Int(0)],
@@ -1589,10 +1445,9 @@ mod test {
 
     #[test]
     fn tx_stacks_transaction_payload_tokens() {
-        let addr = PrincipalData::from(StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        });
+        let addr = PrincipalData::from(
+            StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address"),
+        );
 
         let tt_stx =
             TransactionPayload::TokenTransfer(addr.clone(), 123, TokenTransferMemo([1u8; 34]));
@@ -1607,12 +1462,10 @@ mod test {
         check_codec_and_corruption::<TransactionPayload>(&tt_stx, &tt_stx_bytes);
 
         let addr = PrincipalData::from(QualifiedContractIdentifier {
-            issuer: StacksAddress {
-                version: 1,
-                bytes: Hash160([0xff; 20]),
-            }
-            .into(),
-            name: "foo-contract".into(),
+            issuer: StacksAddress::new(1, Hash160([0xff; 20]))
+                .expect("valid test address")
+                .into(),
+            name: "foo-contract".try_into().expect("valid test name"),
         });
 
         let tt_stx =
@@ -1636,10 +1489,7 @@ mod test {
         let hello_contract_body = "hello contract code body";
 
         let contract_call = TransactionContractCall {
-            address: StacksAddress {
-                version: 1,
-                bytes: Hash160([0xff; 20]),
-            },
+            address: StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address"),
             contract_name: ContractName::try_from(hello_contract_name).unwrap(),
             function_name: ClarityName::try_from(hello_function_name).unwrap(),
             function_args: vec![Value::Int(0)],
@@ -2709,10 +2559,7 @@ mod test {
         let hello_function_name = "hello-function-name";
 
         let contract_call = TransactionContractCall {
-            address: StacksAddress {
-                version: 1,
-                bytes: Hash160([0xff; 20]),
-            },
+            address: StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address"),
             contract_name: ContractName::try_from(hello_contract_name).unwrap(),
             function_name: ClarityName::try_from(hello_function_name).unwrap(),
             function_args: vec![Value::Int(0)],
@@ -2751,10 +2598,7 @@ mod test {
     #[test]
     fn tx_stacks_transaction_payload_invalid_contract_name() {
         // test invalid contract name
-        let address = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let address = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let contract_name = "hello\x00contract-name";
         let function_name = ClarityName::try_from("hello-function-name").unwrap();
         let function_args = vec![Value::Int(0)];
@@ -2790,10 +2634,7 @@ mod test {
     #[test]
     fn tx_stacks_transaction_payload_invalid_function_name() {
         // test invalid contract name
-        let address = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let address = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let contract_name = ContractName::try_from("hello-contract-name").unwrap();
         let hello_function_name = "hello\x00function-name";
         let mut hello_function_name_bytes = vec![hello_function_name.len() as u8];
@@ -2827,10 +2668,7 @@ mod test {
 
     #[test]
     fn tx_stacks_asset() {
-        let addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let addr_bytes = vec![
             // version
             0x01, // bytes
@@ -2879,24 +2717,17 @@ mod test {
     fn tx_stacks_postcondition() {
         let tx_post_condition_principals = vec![
             PostConditionPrincipal::Origin,
-            PostConditionPrincipal::Standard(StacksAddress {
-                version: 1,
-                bytes: Hash160([1u8; 20]),
-            }),
+            PostConditionPrincipal::Standard(
+                StacksAddress::new(1, Hash160([1u8; 20])).expect("valid test address"),
+            ),
             PostConditionPrincipal::Contract(
-                StacksAddress {
-                    version: 2,
-                    bytes: Hash160([2u8; 20]),
-                },
+                StacksAddress::new(2, Hash160([2u8; 20])).expect("valid test address"),
                 ContractName::try_from("hello-world").unwrap(),
             ),
         ];
 
         for tx_pcp in tx_post_condition_principals {
-            let addr = StacksAddress {
-                version: 1,
-                bytes: Hash160([0xff; 20]),
-            };
+            let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
             let asset_name = ClarityName::try_from("hello-asset").unwrap();
             let contract_name = ContractName::try_from("contract-name").unwrap();
 
@@ -3002,10 +2833,7 @@ mod test {
 
     #[test]
     fn tx_stacks_postcondition_invalid() {
-        let addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let asset_name = ClarityName::try_from("hello-asset").unwrap();
         let contract_name = ContractName::try_from("hello-world").unwrap();
 
@@ -3234,10 +3062,7 @@ mod test {
 
         let asset_value = StacksString::from_str("asset-value").unwrap();
 
-        let contract_addr = StacksAddress {
-            version: 2,
-            bytes: Hash160([0xfe; 20]),
-        };
+        let contract_addr = StacksAddress::new(2, Hash160([0xfe; 20])).expect("valid test address");
 
         let asset_info = AssetInfo {
             contract_address: contract_addr.clone(),
@@ -3245,10 +3070,7 @@ mod test {
             asset_name: asset_name.clone(),
         };
 
-        let stx_address = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let stx_address = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
         let tx_contract_call = StacksTransaction::new(
             TransactionVersion::Mainnet,
@@ -3493,10 +3315,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("143e543243dfcd8c02a12ad7ea371bd07bc91df9").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("143e543243dfcd8c02a12ad7ea371bd07bc91df9").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -3529,7 +3352,7 @@ mod test {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Singlesig(ref data) => {
                         assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                     }
                     _ => assert!(false),
                 },
@@ -3569,25 +3392,28 @@ mod test {
         let origin_address = auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("143e543243dfcd8c02a12ad7ea371bd07bc91df9").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("143e543243dfcd8c02a12ad7ea371bd07bc91df9").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let sponsor_address = auth.sponsor().unwrap().address_mainnet();
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
 
-        let diff_sponsor_address = StacksAddress {
-            version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-            bytes: Hash160::from_hex("a139de6733cef9e4663c4a093c1a7390a1dcc297").unwrap(),
-        };
+        let diff_sponsor_address = StacksAddress::new(
+            C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+            Hash160::from_hex("a139de6733cef9e4663c4a093c1a7390a1dcc297").unwrap(),
+        )
+        .expect("valid test address");
 
         let txs = tx_stacks_transaction_test_txs(&auth);
 
@@ -3648,7 +3474,7 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
@@ -3658,7 +3484,7 @@ mod test {
                                 data.key_encoding,
                                 TransactionPublicKeyEncoding::Uncompressed
                             ); // not what the origin would have seen
-                            assert_eq!(data.signer, diff_sponsor_address.bytes);
+                            assert_eq!(data.signer, diff_sponsor_address.bytes().clone());
                             // not what the origin would have seen
                         }
                         _ => assert!(false),
@@ -3688,10 +3514,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("693cd53eb47d4749762d7cfaf46902bda5be5f97").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("693cd53eb47d4749762d7cfaf46902bda5be5f97").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -3727,7 +3554,7 @@ mod test {
                             data.key_encoding,
                             TransactionPublicKeyEncoding::Uncompressed
                         );
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                     }
                     _ => assert!(false),
                 },
@@ -3749,7 +3576,7 @@ mod test {
         )
         .unwrap();
 
-        let mut random_sponsor = StacksPrivateKey::new(); // what the origin sees
+        let mut random_sponsor = StacksPrivateKey::random(); // what the origin sees
         random_sponsor.set_compress_public(true);
 
         let auth = TransactionAuth::Sponsored(
@@ -3773,17 +3600,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("693cd53eb47d4749762d7cfaf46902bda5be5f97").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("693cd53eb47d4749762d7cfaf46902bda5be5f97").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -3835,7 +3664,7 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
@@ -3845,7 +3674,7 @@ mod test {
                                 data.key_encoding,
                                 TransactionPublicKeyEncoding::Uncompressed
                             );
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
@@ -3888,10 +3717,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("a23ea89d6529ac48ac766f720e480beec7f19273").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("a23ea89d6529ac48ac766f720e480beec7f19273").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -3925,7 +3755,7 @@ mod test {
             match signed_tx.auth {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Multisig(ref data) => {
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                         assert_eq!(data.fields.len(), 3);
                         assert!(data.fields[0].is_signature());
                         assert!(data.fields[1].is_signature());
@@ -3974,7 +3804,7 @@ mod test {
         let pubk_2 = StacksPublicKey::from_private(&privk_2);
         let pubk_3 = StacksPublicKey::from_private(&privk_3);
 
-        let random_sponsor = StacksPrivateKey::new(); // what the origin sees
+        let random_sponsor = StacksPrivateKey::random(); // what the origin sees
 
         let auth = TransactionAuth::Sponsored(
             TransactionSpendingCondition::new_singlesig_p2pkh(StacksPublicKey::from_private(
@@ -3998,17 +3828,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("a23ea89d6529ac48ac766f720e480beec7f19273").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("a23ea89d6529ac48ac766f720e480beec7f19273").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4062,13 +3894,13 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
                     match sponsor {
                         TransactionSpendingCondition::Multisig(ref data) => {
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                             assert_eq!(data.fields.len(), 3);
                             assert!(data.fields[0].is_signature());
                             assert!(data.fields[1].is_signature());
@@ -4126,10 +3958,11 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("73a8b4a751a678fe83e9d35ce301371bb3d397f7").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("73a8b4a751a678fe83e9d35ce301371bb3d397f7").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4166,7 +3999,7 @@ mod test {
             match signed_tx.auth {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Multisig(ref data) => {
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                         assert_eq!(data.fields.len(), 3);
                         assert!(data.fields[0].is_signature());
                         assert!(data.fields[1].is_signature());
@@ -4215,7 +4048,7 @@ mod test {
         let pubk_2 = StacksPublicKey::from_private(&privk_2);
         let pubk_3 = StacksPublicKey::from_private(&privk_3);
 
-        let random_sponsor = StacksPrivateKey::new(); // what the origin sees
+        let random_sponsor = StacksPrivateKey::random(); // what the origin sees
 
         let auth = TransactionAuth::Sponsored(
             TransactionSpendingCondition::new_singlesig_p2pkh(StacksPublicKey::from_private(
@@ -4239,17 +4072,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("73a8b4a751a678fe83e9d35ce301371bb3d397f7").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("73a8b4a751a678fe83e9d35ce301371bb3d397f7").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4302,13 +4137,13 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
                     match sponsor {
                         TransactionSpendingCondition::Multisig(ref data) => {
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                             assert_eq!(data.fields.len(), 3);
                             assert!(data.fields[0].is_signature());
                             assert!(data.fields[1].is_signature());
@@ -4365,10 +4200,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("2136367c9c740e7dbed8795afdf8a6d273096718").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("2136367c9c740e7dbed8795afdf8a6d273096718").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -4402,7 +4238,7 @@ mod test {
             match signed_tx.auth {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Multisig(ref data) => {
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                         assert_eq!(data.fields.len(), 3);
                         assert!(data.fields[0].is_signature());
                         assert!(data.fields[1].is_public_key());
@@ -4451,7 +4287,7 @@ mod test {
         let pubk_2 = StacksPublicKey::from_private(&privk_2);
         let pubk_3 = StacksPublicKey::from_private(&privk_3);
 
-        let random_sponsor = StacksPrivateKey::new(); // what the origin sees
+        let random_sponsor = StacksPrivateKey::random(); // what the origin sees
 
         let auth = TransactionAuth::Sponsored(
             TransactionSpendingCondition::new_singlesig_p2pkh(StacksPublicKey::from_private(
@@ -4475,17 +4311,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("2136367c9c740e7dbed8795afdf8a6d273096718").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("2136367c9c740e7dbed8795afdf8a6d273096718").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4539,13 +4377,13 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
                     match sponsor {
                         TransactionSpendingCondition::Multisig(ref data) => {
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                             assert_eq!(data.fields.len(), 3);
                             assert!(data.fields[0].is_signature());
                             assert!(data.fields[1].is_public_key());
@@ -4588,10 +4426,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("f15fa5c59d14ffcb615fa6153851cd802bb312d2").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("f15fa5c59d14ffcb615fa6153851cd802bb312d2").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -4623,7 +4462,7 @@ mod test {
             match signed_tx.auth {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Singlesig(ref data) => {
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                         assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
                     }
                     _ => assert!(false),
@@ -4646,7 +4485,7 @@ mod test {
         )
         .unwrap();
 
-        let random_sponsor = StacksPrivateKey::new();
+        let random_sponsor = StacksPrivateKey::random();
 
         let auth = TransactionAuth::Sponsored(
             TransactionSpendingCondition::new_singlesig_p2pkh(StacksPublicKey::from_private(
@@ -4669,17 +4508,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("f15fa5c59d14ffcb615fa6153851cd802bb312d2").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("f15fa5c59d14ffcb615fa6153851cd802bb312d2").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4730,13 +4571,13 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
                     match sponsor {
                         TransactionSpendingCondition::Singlesig(ref data) => {
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
                         }
                         _ => assert!(false),
@@ -4780,10 +4621,11 @@ mod test {
         let origin_address = origin_auth.origin().address_mainnet();
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("f5cfb61a07fb41a32197da01ce033888f0fe94a7").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("f5cfb61a07fb41a32197da01ce033888f0fe94a7").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&origin_auth);
@@ -4818,7 +4660,7 @@ mod test {
             match signed_tx.auth {
                 TransactionAuth::Standard(ref origin) => match origin {
                     TransactionSpendingCondition::Multisig(ref data) => {
-                        assert_eq!(data.signer, origin_address.bytes);
+                        assert_eq!(data.signer, origin_address.bytes().clone());
                         assert_eq!(data.fields.len(), 3);
                         assert!(data.fields[0].is_signature());
                         assert!(data.fields[1].is_signature());
@@ -4867,7 +4709,7 @@ mod test {
         let pubk_2 = StacksPublicKey::from_private(&privk_2);
         let pubk_3 = StacksPublicKey::from_private(&privk_3);
 
-        let random_sponsor = StacksPrivateKey::new();
+        let random_sponsor = StacksPrivateKey::random();
 
         let auth = TransactionAuth::Sponsored(
             TransactionSpendingCondition::new_singlesig_p2pkh(StacksPublicKey::from_private(
@@ -4891,17 +4733,19 @@ mod test {
 
         assert_eq!(
             origin_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
-                bytes: Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+                Hash160::from_hex("3597aaa4bde720be93e3829aae24e76e7fcdfd3e").unwrap()
+            )
+            .expect("valid test address")
         );
         assert_eq!(
             sponsor_address,
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                bytes: Hash160::from_hex("f5cfb61a07fb41a32197da01ce033888f0fe94a7").unwrap()
-            }
+            StacksAddress::new(
+                C32_ADDRESS_VERSION_MAINNET_MULTISIG,
+                Hash160::from_hex("f5cfb61a07fb41a32197da01ce033888f0fe94a7").unwrap()
+            )
+            .expect("valid test address")
         );
 
         let txs = tx_stacks_transaction_test_txs(&auth);
@@ -4956,13 +4800,13 @@ mod test {
                     match origin {
                         TransactionSpendingCondition::Singlesig(ref data) => {
                             assert_eq!(data.key_encoding, TransactionPublicKeyEncoding::Compressed);
-                            assert_eq!(data.signer, origin_address.bytes);
+                            assert_eq!(data.signer, origin_address.bytes().clone());
                         }
                         _ => assert!(false),
                     }
                     match sponsor {
                         TransactionSpendingCondition::Multisig(ref data) => {
-                            assert_eq!(data.signer, sponsor_address.bytes);
+                            assert_eq!(data.signer, sponsor_address.bytes().clone());
                             assert_eq!(data.fields.len(), 3);
                             assert!(data.fields[0].is_signature());
                             assert!(data.fields[1].is_signature());

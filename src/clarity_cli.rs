@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::{build_ast_with_rules, ASTRules, CheckResult, InterpreterResult};
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -24,13 +25,13 @@ use std::iter::Iterator;
 use std::path::PathBuf;
 use std::process;
 
+use crate::clarity_vm::coverage::CoverageReporter;
 use clarity::util::get_epoch_time_ms;
-use clarity::vm::coverage::CoverageReporter;
 use rand::Rng;
 use rusqlite::types::ToSql;
 use rusqlite::Row;
 use rusqlite::Transaction;
-use rusqlite::{Connection, OpenFlags, NO_PARAMS};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::chainstate::stacks::index::{storage::TrieFileStorage, MarfTrieId};
 use crate::core::SUBNET_BLOCK_LIMIT;
@@ -42,10 +43,8 @@ use stacks_common::util::hash::{bytes_to_hex, Hash160, Sha512Trunc256Sum};
 use clarity::{
     vm::analysis,
     vm::analysis::contract_interface_builder::build_contract_interface,
-    vm::analysis::{errors::CheckError, errors::CheckResult, AnalysisDatabase, ContractAnalysis},
+    vm::analysis::{errors::StaticCheckError, AnalysisDatabase, ContractAnalysis},
     vm::ast,
-    vm::ast::build_ast_with_rules,
-    vm::ast::ASTRules,
     vm::contexts::GlobalContext,
     vm::contexts::{AssetMap, OwnedEnvironment},
     vm::costs::ExecutionCost,
@@ -53,7 +52,7 @@ use clarity::{
     vm::database::{
         BurnStateDB, ClarityDatabase, HeadersDB, STXBalance, SqliteConnection, NULL_BURN_STATE_DB,
     },
-    vm::errors::{Error, InterpreterResult, RuntimeErrorType},
+    vm::errors::{ClarityEvalError as Error, RuntimeError},
     vm::eval_all,
     vm::types::{OptionalData, PrincipalData, QualifiedContractIdentifier},
     vm::ClarityVersion,
@@ -169,7 +168,7 @@ fn friendly_expect_opt<A>(input: Option<A>, msg: &str) -> A {
     })
 }
 
-pub const DEFAULT_CLI_EPOCH: StacksEpochId = StacksEpochId::Epoch21;
+pub const DEFAULT_CLI_EPOCH: StacksEpochId = crate::core::SUBNETS_STACKS_EPOCH;
 
 struct EvalInput {
     marf_kv: MarfedKV,
@@ -189,8 +188,7 @@ fn parse(
         clarity_version,
         DEFAULT_CLI_EPOCH,
         ASTRules::PrecheckSize,
-    )
-    .map_err(|e| RuntimeErrorType::ASTError(e))?;
+    )?;
     Ok(ast.expressions)
 }
 
@@ -236,16 +234,19 @@ fn run_analysis_free<C: ClarityStorage>(
     expressions: &mut [SymbolicExpression],
     marf_kv: &mut C,
     save_contract: bool,
-) -> Result<ContractAnalysis, (CheckError, LimitedCostTracker)> {
+) -> Result<ContractAnalysis, (StaticCheckError, LimitedCostTracker)> {
     analysis::run_analysis(
         contract_identifier,
         expressions,
         &mut marf_kv.get_analysis_db(),
         save_contract,
         LimitedCostTracker::new_free(),
-        StacksEpochId::Epoch21,
-        ClarityVersion::Clarity2,
+        DEFAULT_CLI_EPOCH,
+        crate::core::SUBNETS_CLARITY_VERSION,
+        false,
+        clarity::vm::resource_limiter::ResourceBudget::unlimited().start_tracking(),
     )
+    .map_err(|e| *e)
 }
 
 fn run_analysis<C: ClarityStorage>(
@@ -254,7 +255,7 @@ fn run_analysis<C: ClarityStorage>(
     header_db: &CLIHeadersDB,
     marf_kv: &mut C,
     save_contract: bool,
-) -> Result<ContractAnalysis, (CheckError, LimitedCostTracker)> {
+) -> Result<ContractAnalysis, (StaticCheckError, LimitedCostTracker)> {
     let mainnet = header_db.is_mainnet();
     let clarity_version = ClarityVersion::default_for_epoch(DEFAULT_CLI_EPOCH);
     let cost_track = LimitedCostTracker::new(
@@ -273,7 +274,10 @@ fn run_analysis<C: ClarityStorage>(
         cost_track,
         DEFAULT_CLI_EPOCH,
         clarity_version,
+        false,
+        clarity::vm::resource_limiter::ResourceBudget::unlimited().start_tracking(),
     )
+    .map_err(|e| *e)
 }
 
 fn create_or_open_db(path: &String) -> Connection {
@@ -314,7 +318,7 @@ fn get_cli_chain_tip(conn: &Connection) -> StacksBlockId {
         conn.prepare("SELECT block_hash FROM cli_chain_tips ORDER BY id DESC LIMIT 1"),
         "FATAL: could not prepare query",
     );
-    let mut rows = friendly_expect(stmt.query(NO_PARAMS), "FATAL: could not fetch rows");
+    let mut rows = friendly_expect(stmt.query([]), "FATAL: could not fetch rows");
     let mut hash_opt = None;
     while let Some(row) = rows.next().expect("FATAL: could not read block hash") {
         let bhh = friendly_expect(
@@ -477,18 +481,18 @@ pub fn vm_execute(program: &str, clarity_version: ClarityVersion) -> Result<Opti
         LimitedCostTracker::new_free(),
         DEFAULT_CLI_EPOCH,
     );
-    global_context.execute(|g| {
-        let parsed = ast::build_ast_with_rules(
-            &contract_id,
-            program,
-            &mut (),
-            clarity_version,
-            DEFAULT_CLI_EPOCH,
-            ASTRules::Typical,
-        )?
-        .expressions;
-        eval_all(&parsed, &mut contract_context, g, None)
-    })
+    let parsed = crate::clarity_vm::compat::build_ast_with_rules(
+        &contract_id,
+        program,
+        &mut (),
+        clarity_version,
+        DEFAULT_CLI_EPOCH,
+        ASTRules::Typical,
+    )?
+    .expressions;
+    global_context
+        .execute(|g| eval_all(&parsed, &mut contract_context, g, None))
+        .map_err(Error::from)
 }
 
 fn save_coverage(
@@ -528,7 +532,7 @@ impl CLIHeadersDB {
         friendly_expect(
             tx.execute(
                 "CREATE TABLE IF NOT EXISTS cli_chain_tips(id INTEGER PRIMARY KEY AUTOINCREMENT, block_hash TEXT UNIQUE NOT NULL);",
-                NO_PARAMS
+                []
             ),
             &format!("FATAL: failed to create 'cli_chain_tips' table"),
         );
@@ -536,7 +540,7 @@ impl CLIHeadersDB {
         friendly_expect(
             tx.execute(
                 "CREATE TABLE IF NOT EXISTS cli_config(testnet BOOLEAN NOT NULL);",
-                NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
             ),
             &format!("FATAL: failed to create 'cli_config' table"),
         );
@@ -607,7 +611,7 @@ impl CLIHeadersDB {
             self.conn.prepare("SELECT testnet FROM cli_config LIMIT 1"),
             "FATAL: could not prepare query",
         );
-        let mut rows = friendly_expect(stmt.query(NO_PARAMS), "FATAL: could not fetch rows");
+        let mut rows = friendly_expect(stmt.query([]), "FATAL: could not fetch rows");
         let mut mainnet = true;
         while let Some(row) = rows.next().expect("FATAL: could not read config row") {
             let testnet: bool = row.get_unwrap("testnet");
@@ -654,6 +658,19 @@ impl CLIHeadersDB {
 }
 
 impl HeadersDB for CLIHeadersDB {
+    fn get_stacks_block_time_for_block(&self, id: &StacksBlockId) -> Option<u64> {
+        self.get_burn_block_time_for_block(id, None)
+    }
+    fn get_stacks_height_for_tenure_height(&self, tip: &StacksBlockId, height: u32) -> Option<u32> {
+        get_cli_block_height(&self.conn(), tip).and_then(|h| {
+            if u64::from(height) <= h {
+                Some(height)
+            } else {
+                None
+            }
+        })
+    }
+
     fn get_burn_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
@@ -668,7 +685,11 @@ impl HeadersDB for CLIHeadersDB {
         }
     }
 
-    fn get_consensus_hash_for_block(&self, id_bhh: &StacksBlockId) -> Option<ConsensusHash> {
+    fn get_consensus_hash_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<ConsensusHash> {
         // mock it
         let conn = self.conn();
         if let Some(_) = get_cli_block_height(&conn, id_bhh) {
@@ -679,7 +700,12 @@ impl HeadersDB for CLIHeadersDB {
         }
     }
 
-    fn get_vrf_seed_for_block(&self, id_bhh: &StacksBlockId) -> Option<VRFSeed> {
+    fn get_vrf_seed_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<VRFSeed> {
         let conn = self.conn();
         if let Some(_) = get_cli_block_height(&conn, id_bhh) {
             // mock it, but make it unique
@@ -694,6 +720,7 @@ impl HeadersDB for CLIHeadersDB {
     fn get_stacks_block_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<BlockHeaderHash> {
         let conn = self.conn();
         if let Some(_) = get_cli_block_height(&conn, id_bhh) {
@@ -707,7 +734,11 @@ impl HeadersDB for CLIHeadersDB {
         }
     }
 
-    fn get_burn_block_time_for_block(&self, id_bhh: &StacksBlockId) -> Option<u64> {
+    fn get_burn_block_time_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: Option<&StacksEpochId>,
+    ) -> Option<u64> {
         let conn = self.conn();
         if let Some(height) = get_cli_block_height(&conn, id_bhh) {
             Some((height * 600 + 1231006505) as u64)
@@ -725,21 +756,41 @@ impl HeadersDB for CLIHeadersDB {
         }
     }
 
-    fn get_miner_address(&self, _id_bhh: &StacksBlockId) -> Option<StacksAddress> {
+    fn get_miner_address(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<StacksAddress> {
         None
     }
 
-    fn get_burnchain_tokens_spent_for_block(&self, id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_burnchain_tokens_spent_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         // if the block is defined at all, then return a constant
         get_cli_block_height(&self.conn(), id_bhh).map(|_| 2000)
     }
 
-    fn get_burnchain_tokens_spent_for_winning_block(&self, id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_burnchain_tokens_spent_for_winning_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         // if the block is defined at all, then return a constant
         get_cli_block_height(&self.conn(), id_bhh).map(|_| 1000)
     }
 
-    fn get_tokens_earned_for_block(&self, id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_tokens_earned_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         // if the block is defined at all, then return a constant
         get_cli_block_height(&self.conn(), id_bhh).map(|_| 3000)
     }
@@ -851,11 +902,11 @@ fn install_boot_code<C: ClarityStorage>(header_db: &CLIHeadersDB, marf: &mut C) 
                 QualifiedContractIdentifier::transient().issuer.into(),
                 None,
                 None,
-                |env| {
-                    let res: InterpreterResult<_> = Ok(env
+                |env, _| {
+                    let res: InterpreterResult<_> = env
                         .global_context
                         .database
-                        .set_clarity_epoch_version(DEFAULT_CLI_EPOCH));
+                        .set_clarity_epoch_version(DEFAULT_CLI_EPOCH);
                     res
                 },
             )
@@ -900,7 +951,6 @@ fn install_boot_code<C: ClarityStorage>(header_db: &CLIHeadersDB, marf: &mut C) 
                         ClarityVersion::Clarity2,
                         &contract_content,
                         None,
-                        ASTRules::PrecheckSize,
                     )
                     .unwrap();
             }
@@ -925,7 +975,7 @@ pub fn add_assets(result: &mut serde_json::Value, assets: bool, asset_map: Asset
 
 pub fn add_serialized_output(result: &mut serde_json::Value, value: Value) {
     let result_raw = {
-        let bytes = (&value).serialize_to_vec();
+        let bytes = (&value).serialize_to_vec().expect("valid Clarity value");
         bytes_to_hex(&bytes)
     };
     result["output_serialized"] = serde_json::to_value(result_raw.as_str()).unwrap();
@@ -1016,15 +1066,18 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                     db.begin();
                     for (principal, amount) in allocations.iter() {
                         let balance = STXBalance::initial(*amount as u128);
-                        let total_balance = balance.get_total_balance();
+                        let total_balance = balance.get_total_balance().expect("STX balance");
 
-                        let mut snapshot = db.get_stx_balance_snapshot_genesis(principal);
+                        let mut snapshot = db
+                            .get_stx_balance_snapshot_genesis(principal)
+                            .expect("genesis balance");
                         snapshot.set_balance(balance);
-                        snapshot.save();
+                        snapshot.save().expect("persist genesis balance");
 
                         println!("{} credited: {} uSTX", principal, total_balance);
                     }
-                    db.commit();
+                    db.commit()
+                        .expect("FATAL: failed to commit Clarity database");
                 };
                 (header_db, kv, ())
             });
@@ -1184,8 +1237,11 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
             );
 
             if output_analysis {
-                result["analysis"] =
-                    serde_json::to_value(&build_contract_interface(&contract_analysis)).unwrap();
+                result["analysis"] = serde_json::to_value(
+                    &build_contract_interface(&contract_analysis)
+                        .expect("analyzed contract interface"),
+                )
+                .unwrap();
             }
             (0, Some(result))
         }
@@ -1207,7 +1263,8 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                 QualifiedContractIdentifier::transient(),
                 ClarityVersion::Clarity2,
             );
-            let mut exec_env = vm_env.get_exec_environment(None, None, &mut placeholder_context);
+            let (mut exec_env, invoke_ctx) =
+                vm_env.get_exec_environment(None, None, &mut placeholder_context);
             let mut analysis_marf = MemoryBackingStore::new();
 
             let contract_id = QualifiedContractIdentifier::transient();
@@ -1248,14 +1305,13 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                     }
                 }
 
-                let eval_result =
-                    match exec_env.eval_raw_with_rules(&content, ASTRules::PrecheckSize) {
-                        Ok(val) => val,
-                        Err(error) => {
-                            println!("Execution error:\n{}", error);
-                            continue;
-                        }
-                    };
+                let eval_result = match exec_env.eval_raw(&invoke_ctx, &content) {
+                    Ok(val) => val,
+                    Err(error) => {
+                        println!("Execution error:\n{}", error);
+                        continue;
+                    }
+                };
 
                 println!("{}", eval_result);
             }
@@ -1291,9 +1347,11 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
             );
             match run_analysis_free(&contract_id, &mut ast, &mut analysis_marf, true) {
                 Ok(_) => {
-                    let result = vm_env
-                        .get_exec_environment(None, None, &mut placeholder_context)
-                        .eval_raw_with_rules(&content, ASTRules::PrecheckSize);
+                    let result = {
+                        let (mut state, ctx) =
+                            vm_env.get_exec_environment(None, None, &mut placeholder_context);
+                        state.eval_raw(&ctx, &content)
+                    };
                     match result {
                         Ok(x) => (
                             0,
@@ -1347,13 +1405,13 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
             let (_, _, result_and_cost) = in_block(header_db, marf_kv, |header_db, mut marf| {
                 let result_and_cost =
                     with_env_costs(mainnet, &header_db, &mut marf, None, |vm_env| {
-                        vm_env
-                            .get_exec_environment(None, None, &mut placeholder_context)
-                            .eval_read_only_with_rules(
-                                &evalInput.contract_identifier,
-                                &evalInput.content,
-                                ASTRules::PrecheckSize,
-                            )
+                        let (mut state, ctx) =
+                            vm_env.get_exec_environment(None, None, &mut placeholder_context);
+                        state.eval_read_only(
+                            &ctx,
+                            &evalInput.contract_identifier,
+                            &evalInput.content,
+                        )
                     });
                 (header_db, marf, result_and_cost)
             });
@@ -1424,13 +1482,13 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                     &mut marf,
                     coverage.as_mut(),
                     |vm_env| {
-                        vm_env
-                            .get_exec_environment(None, None, &mut placeholder_context)
-                            .eval_read_only_with_rules(
-                                &evalInput.contract_identifier,
-                                &evalInput.content,
-                                ASTRules::PrecheckSize,
-                            )
+                        let (mut state, ctx) =
+                            vm_env.get_exec_environment(None, None, &mut placeholder_context);
+                        state.eval_read_only(
+                            &ctx,
+                            &evalInput.contract_identifier,
+                            &evalInput.content,
+                        )
                     },
                 );
                 let (result, cost) = result_and_cost;
@@ -1511,13 +1569,9 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
             let result_and_cost = at_block(chain_tip, marf_kv, |mut marf| {
                 let result_and_cost =
                     with_env_costs(mainnet, &header_db, &mut marf, None, |vm_env| {
-                        vm_env
-                            .get_exec_environment(None, None, &mut placeholder_context)
-                            .eval_read_only_with_rules(
-                                &contract_identifier,
-                                &content,
-                                ASTRules::PrecheckSize,
-                            )
+                        let (mut state, ctx) =
+                            vm_env.get_exec_environment(None, None, &mut placeholder_context);
+                        state.eval_read_only(&ctx, &contract_identifier, &content)
                     });
                 (marf, result_and_cost)
             });
@@ -1647,7 +1701,6 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                                         ClarityVersion::Clarity2,
                                         &contract_content,
                                         None,
-                                        ASTRules::PrecheckSize,
                                     )
                                 },
                             );
@@ -1669,13 +1722,19 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                     save_coverage(coverage_folder, coverage, "launch");
 
                     if output_analysis {
-                        result["analysis"] =
-                            serde_json::to_value(&build_contract_interface(&contract_analysis))
-                                .unwrap();
+                        result["analysis"] = serde_json::to_value(
+                            &build_contract_interface(&contract_analysis)
+                                .expect("analyzed contract interface"),
+                        )
+                        .unwrap();
                     }
                     let events_json: Vec<_> = events
                         .into_iter()
-                        .map(|event| event.json_serialize(0, &Txid([0u8; 32]), true))
+                        .map(|event| {
+                            event
+                                .json_serialize(0, &Txid([0u8; 32]), true)
+                                .expect("valid event")
+                        })
                         .collect();
 
                     result["events"] = serde_json::Value::Array(events_json);
@@ -1763,7 +1822,7 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                         argument_parsed,
                         &format!("Failed to parse a value from the argument: {}", argument),
                     );
-                    SymbolicExpression::atom_value(argument_value)
+                    argument_value
                 })
                 .collect();
 
@@ -1784,7 +1843,7 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
                             None,
                             contract_identifier,
                             &tx_name,
-                            &arguments,
+                            arguments,
                         )
                     },
                 );
@@ -1809,7 +1868,11 @@ pub fn invoke_command(invoked_by: &str, args: &[String]) -> (i32, Option<serde_j
 
                             let events_json: Vec<_> = events
                                 .into_iter()
-                                .map(|event| event.json_serialize(0, &Txid([0u8; 32]), true))
+                                .map(|event| {
+                                    event
+                                        .json_serialize(0, &Txid([0u8; 32]), true)
+                                        .expect("valid event")
+                                })
                                 .collect();
 
                             result["events"] = serde_json::Value::Array(events_json);

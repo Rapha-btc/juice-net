@@ -1,3 +1,4 @@
+use stacks_common::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -22,7 +23,6 @@ mod tests {
 
     use super::*;
     use clarity::{
-        address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG},
         types::{
             chainstate::{ConsensusHash, StacksAddress, StacksPrivateKey, StacksPublicKey},
             Address, StacksEpochId,
@@ -56,7 +56,7 @@ mod tests {
         let mut privks = vec![];
         let mut addrs = vec![];
         let mut balances = vec![];
-        let deployer = StacksPrivateKey::new();
+        let deployer = StacksPrivateKey::random();
         let deployer_addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -68,7 +68,7 @@ mod tests {
         balances.push((deployer_addr.to_account_principal(), 100000000));
 
         for _ in 0..5000 {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -78,7 +78,7 @@ mod tests {
             .unwrap();
 
             privks.push(privk);
-            addrs.push(addr);
+            addrs.push(addr.clone());
             balances.push((addr.to_account_principal(), 100000000));
         }
 
@@ -283,7 +283,7 @@ mod tests {
         let mut privks = vec![];
         let mut addrs = vec![];
         let mut balances = vec![];
-        let deployer = StacksPrivateKey::new();
+        let deployer = StacksPrivateKey::random();
         let deployer_addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -295,7 +295,7 @@ mod tests {
         balances.push((deployer_addr.to_account_principal(), 100000000));
 
         for _ in 0..5000 {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -305,7 +305,7 @@ mod tests {
             .unwrap();
 
             privks.push(privk);
-            addrs.push(addr);
+            addrs.push(addr.clone());
             balances.push((addr.to_account_principal(), 100000000));
         }
 
@@ -485,7 +485,7 @@ mod tests {
         let mut privks = vec![];
         let mut addrs = vec![];
         let mut balances = vec![];
-        let deployer = StacksPrivateKey::new();
+        let deployer = StacksPrivateKey::random();
         let deployer_addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -497,7 +497,7 @@ mod tests {
         balances.push((deployer_addr.to_account_principal(), 100000000));
 
         for _ in 0..5000 {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -507,7 +507,7 @@ mod tests {
             .unwrap();
 
             privks.push(privk);
-            addrs.push(addr);
+            addrs.push(addr.clone());
             balances.push((addr.to_account_principal(), 100000000));
         }
 
@@ -715,7 +715,7 @@ mod tests {
         let mut privks = vec![];
         let mut addrs = vec![];
         let mut balances = vec![];
-        let deployer = StacksPrivateKey::new();
+        let deployer = StacksPrivateKey::random();
         let deployer_addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -727,7 +727,7 @@ mod tests {
         balances.push((deployer_addr.to_account_principal(), 100000000));
 
         for _ in 0..5000 {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -737,7 +737,7 @@ mod tests {
             .unwrap();
 
             privks.push(privk);
-            addrs.push(addr);
+            addrs.push(addr.clone());
             balances.push((addr.to_account_principal(), 100000000));
         }
 

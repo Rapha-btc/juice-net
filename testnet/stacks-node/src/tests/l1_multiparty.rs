@@ -106,7 +106,9 @@ fn l1_multiparty_1_of_n_integration_test() {
 
     let multi_party_contract = QualifiedContractIdentifier::new(
         to_addr(&MOCKNET_PRIVATE_KEY_1).into(),
-        "subnet-multiparty-miner".into(),
+        "subnet-multiparty-miner"
+            .try_into()
+            .expect("valid test name"),
     );
 
     config.burnchain.commit_strategy = CommitStrategy::MultiMiner {
@@ -195,7 +197,9 @@ fn l1_multiparty_2_of_2_integration_test() {
 
     let multi_party_contract = QualifiedContractIdentifier::new(
         to_addr(&MOCKNET_PRIVATE_KEY_1).into(),
-        "subnet-multiparty-miner".into(),
+        "subnet-multiparty-miner"
+            .try_into()
+            .expect("valid test name"),
     );
 
     let mut follower_config =

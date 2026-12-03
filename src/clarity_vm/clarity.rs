@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::ASTRules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -59,16 +60,18 @@ use crate::{
 use crate::{clarity_vm::database::marf::ReadOnlyMarfStore, core::StacksEpochId};
 use clarity::vm::analysis;
 use clarity::vm::analysis::AnalysisDatabase;
-use clarity::vm::analysis::{errors::CheckError, errors::CheckErrors, ContractAnalysis};
+use clarity::vm::analysis::{
+    errors::StaticCheckError, errors::StaticCheckErrorKind, ContractAnalysis,
+};
 use clarity::vm::ast;
-use clarity::vm::ast::{errors::ParseError, errors::ParseErrors, ASTRules, ContractAST};
-use clarity::vm::contexts::{AssetMap, Environment, OwnedEnvironment};
+use clarity::vm::ast::{errors::ParseError, errors::ParseErrorKind, ContractAST};
+use clarity::vm::contexts::{AssetMap, OwnedEnvironment};
 use clarity::vm::costs::{CostTracker, ExecutionCost, LimitedCostTracker};
 use clarity::vm::database::{
     BurnStateDB, ClarityDatabase, HeadersDB, RollbackWrapper, RollbackWrapperPersistedLog,
     STXBalance, SqliteConnection, NULL_BURN_STATE_DB, NULL_HEADER_DB,
 };
-use clarity::vm::errors::Error as InterpreterError;
+use clarity::vm::errors::VmExecutionError as InterpreterError;
 use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::types::{
     AssetIdentifier, PrincipalData, QualifiedContractIdentifier, TypeSignature, Value,
@@ -79,7 +82,7 @@ use stacks_common::types::chainstate::BurnchainHeaderHash;
 
 use crate::util_lib::db::Error as DatabaseError;
 pub use clarity::vm::clarity::ClarityConnection;
-pub use clarity::vm::clarity::Error;
+pub use clarity::vm::clarity::ClarityError as Error;
 use clarity::vm::clarity::TransactionConnection;
 
 ///
@@ -130,6 +133,7 @@ pub struct PreCommitClarityBlock<'a> {
 /// A high-level interface for Clarity VM interactions within a single block.
 ///
 pub struct ClarityBlockConnection<'a, 'b> {
+    chain_id: u32,
     datastore: WritableMarfStore<'a>,
     header_db: &'b dyn HeadersDB,
     burn_state_db: &'b dyn BurnStateDB,
@@ -210,7 +214,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
     pub fn cost_so_far(&self) -> ExecutionCost {
         match self.cost_track {
             Some(ref track) => track.get_total(),
-            None => ExecutionCost::zero(),
+            None => ExecutionCost::ZERO,
         }
     }
 
@@ -299,6 +303,7 @@ impl ClarityInstance {
             burn_state_db,
             cost_track,
             mainnet: self.mainnet,
+            chain_id: self.chain_id,
             epoch: epoch.epoch_id,
         }
     }
@@ -310,7 +315,16 @@ impl ClarityInstance {
         header_db: &'b dyn HeadersDB,
         burn_state_db: &'b dyn BurnStateDB,
     ) -> ClarityBlockConnection<'a, 'b> {
-        let datastore = self.datastore.begin(current, next);
+        let mut datastore = self.datastore.begin(current, next);
+        {
+            let mut db = datastore.as_clarity_db(header_db, burn_state_db);
+            db.begin();
+            db.set_clarity_epoch_version(GENESIS_EPOCH)
+                .expect("initialize genesis epoch");
+            db.setup_block_metadata(Some(0))
+                .expect("initialize genesis timestamp");
+            db.commit().expect("persist genesis metadata");
+        }
 
         let epoch = GENESIS_EPOCH;
 
@@ -322,6 +336,7 @@ impl ClarityInstance {
             burn_state_db,
             cost_track,
             mainnet: self.mainnet,
+            chain_id: self.chain_id,
             epoch,
         }
     }
@@ -337,7 +352,8 @@ impl ClarityInstance {
     ) -> ClarityBlockConnection<'a, 'b> {
         let writable = self.datastore.begin(current, next);
 
-        let epoch = GENESIS_EPOCH;
+        // Historical fixture: regression tests exercise the pre-upgrade epochs.
+        let epoch = StacksEpochId::Epoch20;
 
         let cost_track = Some(LimitedCostTracker::new_free());
 
@@ -347,6 +363,7 @@ impl ClarityInstance {
             burn_state_db,
             cost_track,
             mainnet: self.mainnet,
+            chain_id: self.chain_id,
             epoch,
         };
 
@@ -402,7 +419,7 @@ impl ClarityInstance {
                 .analyze_smart_contract(
                     &boot_code_id("subnet", use_mainnet),
                     ClarityVersion::Clarity2,
-                    &*BOOT_CODE_SUBNET,
+                    include_str!("../../tests/fixtures/subnet-clarity2.clar"),
                     ASTRules::PrecheckSize,
                 )
                 .unwrap();
@@ -411,7 +428,7 @@ impl ClarityInstance {
                     &boot_code_id("subnet", use_mainnet),
                     ClarityVersion::Clarity2,
                     &ast,
-                    &*BOOT_CODE_SUBNET,
+                    include_str!("../../tests/fixtures/subnet-clarity2.clar"),
                     None,
                     |_, _| false,
                 )
@@ -456,6 +473,7 @@ impl ClarityInstance {
             burn_state_db,
             cost_track,
             mainnet: self.mainnet,
+            chain_id: self.chain_id,
             epoch: epoch.epoch_id,
         }
     }
@@ -484,8 +502,11 @@ impl ClarityInstance {
         let epoch = {
             let mut db = datastore.as_clarity_db(header_db, burn_state_db);
             db.begin();
-            let result = db.get_clarity_epoch_version();
-            db.roll_back();
+            let result = db
+                .get_clarity_epoch_version()
+                .expect("stored Clarity epoch");
+            db.roll_back()
+                .expect("FATAL: failed to roll back Clarity database");
             result
         };
 
@@ -516,13 +537,17 @@ impl ClarityInstance {
         let mut clarity_db = read_only_conn.as_clarity_db(header_db, burn_state_db);
         let epoch_id = {
             clarity_db.begin();
-            let result = clarity_db.get_clarity_epoch_version();
-            clarity_db.roll_back();
+            let result = clarity_db
+                .get_clarity_epoch_version()
+                .expect("stored Clarity epoch");
+            clarity_db
+                .roll_back()
+                .expect("FATAL: failed to roll back Clarity database");
             result
         };
 
         let mut env = OwnedEnvironment::new_free(self.mainnet, self.chain_id, clarity_db, epoch_id);
-        env.eval_read_only_with_rules(contract, program, ASTRules::PrecheckSize)
+        env.eval_read_only(contract, program)
             .map(|(x, _, _)| x)
             .map_err(Error::from)
     }
@@ -538,11 +563,11 @@ impl<'a, 'b> ClarityConnection for ClarityBlockConnection<'a, 'b> {
     where
         F: FnOnce(ClarityDatabase) -> (R, ClarityDatabase),
     {
-        let mut db =
-            ClarityDatabase::new(&mut self.datastore, &self.header_db, &self.burn_state_db);
+        let mut db = ClarityDatabase::new(&mut self.datastore, self.header_db, self.burn_state_db);
         db.begin();
         let (result, mut db) = to_do(db);
-        db.roll_back();
+        db.roll_back()
+            .expect("FATAL: failed to roll back Clarity database");
         result
     }
 
@@ -553,7 +578,8 @@ impl<'a, 'b> ClarityConnection for ClarityBlockConnection<'a, 'b> {
         let mut db = AnalysisDatabase::new(&mut self.datastore);
         db.begin();
         let result = to_do(&mut db);
-        db.roll_back();
+        db.roll_back()
+            .expect("FATAL: failed to roll back Clarity database");
         result
     }
 
@@ -570,10 +596,11 @@ impl ClarityConnection for ClarityReadOnlyConnection<'_> {
     {
         let mut db = self
             .datastore
-            .as_clarity_db(&self.header_db, &self.burn_state_db);
+            .as_clarity_db(self.header_db, self.burn_state_db);
         db.begin();
         let (result, mut db) = to_do(db);
-        db.roll_back();
+        db.roll_back()
+            .expect("FATAL: failed to roll back Clarity database");
         result
     }
 
@@ -584,7 +611,8 @@ impl ClarityConnection for ClarityReadOnlyConnection<'_> {
         let mut db = self.datastore.as_analysis_db();
         db.begin();
         let result = to_do(&mut db);
-        db.roll_back();
+        db.roll_back()
+            .expect("FATAL: failed to roll back Clarity database");
         result
     }
 
@@ -698,10 +726,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
             let boot_code_address = boot_code_addr(mainnet);
 
-            let boot_code_auth = boot_code_tx_auth(boot_code_address);
+            let boot_code_auth = boot_code_tx_auth(boot_code_address.clone());
 
             let boot_code_nonce = self.with_clarity_db_readonly(|db| {
                 db.get_account_nonce(&boot_code_address.clone().into())
+                    .expect("boot account nonce")
             });
 
             let boot_code_account = boot_code_acc(boot_code_address, boot_code_nonce);
@@ -730,7 +759,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
                 // bump the epoch in the Clarity DB
                 tx_conn
                     .with_clarity_db(|db| {
-                        db.set_clarity_epoch_version(StacksEpochId::Epoch2_05);
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch2_05)?;
                         Ok(())
                     })
                     .unwrap();
@@ -782,7 +811,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
             let boot_code_auth = TransactionAuth::Standard(
                 TransactionSpendingCondition::Singlesig(SinglesigSpendingCondition {
-                    signer: boot_code_address.bytes.clone(),
+                    signer: boot_code_address.bytes().clone(),
                     hash_mode: SinglesigHashMode::P2PKH,
                     key_encoding: TransactionPublicKeyEncoding::Uncompressed,
                     nonce: 0,
@@ -793,6 +822,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
 
             let boot_code_nonce = self.with_clarity_db_readonly(|db| {
                 db.get_account_nonce(&boot_code_address.clone().into())
+                    .expect("boot account nonce")
             });
 
             let boot_code_account = StacksAccount {
@@ -825,7 +855,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
                 // bump the epoch in the Clarity DB
                 tx_conn
                     .with_clarity_db(|db| {
-                        db.set_clarity_epoch_version(StacksEpochId::Epoch21);
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch21)?;
                         Ok(())
                     })
                     .unwrap();
@@ -871,7 +901,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
                 // bump the epoch in the Clarity DB
                 tx_conn
                     .with_clarity_db(|db| {
-                        db.set_clarity_epoch_version(StacksEpochId::Epoch22);
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch22)?;
                         Ok(())
                     })
                     .unwrap();
@@ -900,7 +930,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
                 // bump the epoch in the Clarity DB
                 tx_conn
                     .with_clarity_db(|db| {
-                        db.set_clarity_epoch_version(StacksEpochId::Epoch23);
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch23)?;
                         Ok(())
                     })
                     .unwrap();
@@ -927,7 +957,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
                 // bump the epoch in the Clarity DB
                 tx_conn
                     .with_clarity_db(|db| {
-                        db.set_clarity_epoch_version(StacksEpochId::Epoch24);
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch24)?;
                         Ok(())
                     })
                     .unwrap();
@@ -945,8 +975,8 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
     pub fn start_transaction_processing<'c>(&'c mut self) -> ClarityTransactionConnection<'c, 'a> {
         let store = &mut self.datastore;
         let cost_track = &mut self.cost_track;
-        let header_db = &self.header_db;
-        let burn_state_db = &self.burn_state_db;
+        let header_db = self.header_db;
+        let burn_state_db = self.burn_state_db;
         let mainnet = self.mainnet;
         let mut log = RollbackWrapperPersistedLog::new();
         log.nest();
@@ -957,7 +987,7 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
             burn_state_db,
             log: Some(log),
             mainnet,
-            chain_id: 0,
+            chain_id: self.chain_id,
             epoch: self.epoch,
         }
     }
@@ -991,12 +1021,13 @@ impl<'a, 'b> ClarityConnection for ClarityTransactionConnection<'a, 'b> {
             let rollback_wrapper = RollbackWrapper::from_persisted_log(self.store, log);
             let mut db = ClarityDatabase::new_with_rollback_wrapper(
                 rollback_wrapper,
-                &self.header_db,
-                &self.burn_state_db,
+                self.header_db,
+                self.burn_state_db,
             );
             db.begin();
             let (r, mut db) = to_do(db);
-            db.roll_back();
+            db.roll_back()
+                .expect("FATAL: failed to roll back Clarity database");
             (db.destroy().into(), r)
         })
     }
@@ -1008,7 +1039,8 @@ impl<'a, 'b> ClarityConnection for ClarityTransactionConnection<'a, 'b> {
         self.with_analysis_db(|mut db, cost_tracker| {
             db.begin();
             let result = to_do(&mut db);
-            db.roll_back();
+            db.roll_back()
+                .expect("FATAL: failed to roll back Clarity database");
             (cost_tracker, result)
         })
     }
@@ -1039,56 +1071,40 @@ impl<'a, 'b> Drop for ClarityTransactionConnection<'a, 'b> {
 }
 
 impl<'a, 'b> TransactionConnection for ClarityTransactionConnection<'a, 'b> {
-    fn with_abort_callback<F, A, R, E>(
-        &mut self,
+    fn with_abort_callback<'hooks, F, A, R, E>(
+        &'hooks mut self,
         to_do: F,
         abort_call_back: A,
-    ) -> Result<(R, AssetMap, Vec<StacksTransactionEvent>, bool), E>
+    ) -> Result<clarity::vm::clarity::TransactionOutput<R>, E>
     where
-        A: FnOnce(&AssetMap, &mut ClarityDatabase) -> bool,
-        F: FnOnce(&mut OwnedEnvironment) -> Result<(R, AssetMap, Vec<StacksTransactionEvent>), E>,
+        A: FnOnce(
+            &AssetMap,
+            &mut ClarityDatabase,
+        ) -> Option<clarity::vm::types::BoundedErrorString>,
+        F: FnOnce(
+            &mut OwnedEnvironment<'_, 'hooks>,
+        ) -> Result<(R, AssetMap, Vec<StacksTransactionEvent>), E>,
+        E: From<clarity::vm::errors::VmExecutionError>,
     {
         using!(self.log, "log", |log| {
             using!(self.cost_track, "cost tracker", |cost_track| {
                 let rollback_wrapper = RollbackWrapper::from_persisted_log(self.store, log);
-                let mut db = ClarityDatabase::new_with_rollback_wrapper(
+                let db = ClarityDatabase::new_with_rollback_wrapper(
                     rollback_wrapper,
-                    &self.header_db,
-                    &self.burn_state_db,
+                    self.header_db,
+                    self.burn_state_db,
                 );
-
-                // wrap the whole contract-call in a claritydb transaction,
-                //   so we can abort on call_back's boolean retun
-                db.begin();
-                let mut vm_env = OwnedEnvironment::new_cost_limited(
-                    self.mainnet,
-                    self.chain_id,
+                let (db, cost_track, result) = clarity::vm::clarity::execute_with_abort_callback(
                     db,
                     cost_track,
-                    self.epoch,
+                    clarity::vm::clarity::TransactionConfig {
+                        mainnet: self.mainnet,
+                        chain_id: self.chain_id,
+                        epoch: self.epoch,
+                    },
+                    to_do,
+                    abort_call_back,
                 );
-                let result = to_do(&mut vm_env);
-                let (mut db, cost_track) = vm_env
-                    .destruct()
-                    .expect("Failed to recover database reference after executing transaction");
-                // DO NOT reset memory usage yet -- that should happen only when the TX commits.
-
-                let result = match result {
-                    Ok((value, asset_map, events)) => {
-                        let aborted = abort_call_back(&asset_map, &mut db);
-                        if aborted {
-                            db.roll_back();
-                        } else {
-                            db.commit();
-                        }
-                        Ok((value, asset_map, events, aborted))
-                    }
-                    Err(e) => {
-                        db.roll_back();
-                        Err(e)
-                    }
-                };
-
                 (cost_track, (db.destroy().into(), result))
             })
         })
@@ -1110,6 +1126,72 @@ impl<'a, 'b> TransactionConnection for ClarityTransactionConnection<'a, 'b> {
 }
 
 impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
+    // Legacy node call shapes; execution, analysis and rollback remain upstream VM code.
+    // Consensus replay must not depend on wall-clock time or host memory pressure.
+    pub fn analyze_smart_contract(
+        &mut self,
+        id: &QualifiedContractIdentifier,
+        version: ClarityVersion,
+        source: &str,
+        _rules: ASTRules,
+    ) -> Result<(ContractAST, ContractAnalysis), Error> {
+        TransactionConnection::analyze_smart_contract(
+            self,
+            id,
+            version,
+            source,
+            &clarity::vm::resource_limiter::ResourceBudget::unlimited(),
+        )
+    }
+
+    pub fn initialize_smart_contract<F>(
+        &mut self,
+        id: &QualifiedContractIdentifier,
+        version: ClarityVersion,
+        ast: &ContractAST,
+        source: &str,
+        sponsor: Option<PrincipalData>,
+        abort: F,
+    ) -> Result<(AssetMap, Vec<StacksTransactionEvent>), Error>
+    where
+        F: FnOnce(&AssetMap, &mut ClarityDatabase) -> bool,
+    {
+        TransactionConnection::initialize_smart_contract(
+            self,
+            id,
+            version,
+            ast,
+            source,
+            sponsor,
+            |assets, db| abort(assets, db).then(|| "Post-condition failed".into()),
+            &clarity::vm::resource_limiter::ResourceBudget::unlimited(),
+        )
+    }
+
+    pub fn run_contract_call<F>(
+        &mut self,
+        sender: &PrincipalData,
+        sponsor: Option<&PrincipalData>,
+        contract: &QualifiedContractIdentifier,
+        function: &str,
+        args: &[Value],
+        abort: F,
+    ) -> Result<(Value, AssetMap, Vec<StacksTransactionEvent>), Error>
+    where
+        F: FnOnce(&AssetMap, &mut ClarityDatabase) -> bool,
+    {
+        TransactionConnection::run_contract_call(
+            self,
+            sender.clone(),
+            sponsor.cloned(),
+            contract.clone(),
+            function,
+            args.to_vec(),
+            |assets, db| abort(assets, db).then(|| "Post-condition failed".into()),
+            &clarity::vm::resource_limiter::ResourceBudget::unlimited(),
+        )
+    }
+
     /// Do something to the underlying DB that involves writing.
     pub fn with_clarity_db<F, R>(&mut self, to_do: F) -> Result<R, Error>
     where
@@ -1119,16 +1201,18 @@ impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
             let rollback_wrapper = RollbackWrapper::from_persisted_log(self.store, log);
             let mut db = ClarityDatabase::new_with_rollback_wrapper(
                 rollback_wrapper,
-                &self.header_db,
-                &self.burn_state_db,
+                self.header_db,
+                self.burn_state_db,
             );
 
             db.begin();
             let result = to_do(&mut db);
             if result.is_ok() {
-                db.commit();
+                db.commit()
+                    .expect("FATAL: failed to commit Clarity database");
             } else {
-                db.roll_back();
+                db.roll_back()
+                    .expect("FATAL: failed to roll back Clarity database");
             }
 
             (db.destroy().into(), result)
@@ -1139,7 +1223,7 @@ impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
     pub fn cost_so_far(&self) -> ExecutionCost {
         match self.cost_track {
             Some(ref track) => track.get_total(),
-            None => ExecutionCost::zero(),
+            None => ExecutionCost::ZERO,
         }
     }
 
@@ -1157,7 +1241,9 @@ impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
                 rollback_wrapper.depth()
             );
         }
-        rollback_wrapper.commit();
+        rollback_wrapper
+            .commit()
+            .expect("FATAL: failed to commit Clarity transaction log");
         // now we can reset the memory usage for the edit-log
         self.cost_track
             .as_mut()
@@ -1170,7 +1256,7 @@ impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
     pub fn clarity_eval_raw(&mut self, code: &str) -> Result<Value, Error> {
         let (result, _, _, _) = self.with_abort_callback(
             |vm_env| vm_env.eval_raw(code).map_err(Error::from),
-            |_, _| false,
+            |_, _| None,
         )?;
         Ok(result)
     }
@@ -1183,7 +1269,7 @@ impl<'a, 'b> ClarityTransactionConnection<'a, 'b> {
     ) -> Result<Value, Error> {
         let (result, _, _, _) = self.with_abort_callback(
             |vm_env| vm_env.eval_read_only(contract, code).map_err(Error::from),
-            |_, _| false,
+            |_, _| None,
         )?;
         Ok(result)
     }
@@ -1194,10 +1280,9 @@ mod tests {
     use std::fs;
 
     use clarity::consts::CHAIN_ID_TESTNET;
-    use rusqlite::NO_PARAMS;
 
     use crate::chainstate::stacks::index::storage::TrieFileStorage;
-    use clarity::vm::analysis::errors::CheckErrors;
+    use clarity::vm::analysis::errors::StaticCheckErrorKind;
     use clarity::vm::database::{ClarityBackingStore, STXBalance};
     use clarity::vm::types::{StandardPrincipalData, Value};
 
@@ -1419,19 +1504,25 @@ mod tests {
                         ASTRules::PrecheckSize,
                     )
                     .unwrap();
-                assert!(format!(
-                    "{}",
-                    tx.initialize_smart_contract(
+                let error = tx
+                    .initialize_smart_contract(
                         &contract_identifier,
                         ClarityVersion::Clarity1,
                         &ct_ast,
                         &contract,
                         None,
-                        |_, _| false
+                        |_, _| false,
                     )
-                    .unwrap_err()
-                )
-                .contains("ContractAlreadyExists"));
+                    .unwrap_err();
+                match error {
+                    Error::Interpreter(clarity::vm::errors::VmExecutionError::RuntimeCheck(
+                        clarity::vm::errors::RuntimeCheckErrorKind::Unreachable(reason),
+                    )) => assert_eq!(
+                        reason.to_string(),
+                        format!("Contract already exists: {}", contract_identifier),
+                    ),
+                    other => panic!("Unexpected redeployment error: {:?}", other),
+                }
 
                 tx.commit();
             }
@@ -1555,15 +1646,21 @@ mod tests {
         // should not be in the marf.
         assert_eq!(
             conn.get_contract_hash(&contract_identifier).unwrap_err(),
-            CheckErrors::NoSuchContract(contract_identifier.to_string()).into()
+            clarity::vm::errors::RuntimeCheckErrorKind::NoSuchContract(
+                contract_identifier.to_string()
+            )
+            .into()
         );
         let sql = conn.get_side_store();
         // sqlite only have entries
         assert_eq!(
             0,
-            sql.query_row::<u32, _, _>("SELECT COUNT(value) FROM data_table", NO_PARAMS, |row| row
-                .get(0))
-                .unwrap()
+            sql.query_row::<u32, _, _>(
+                "SELECT COUNT(value) FROM data_table",
+                &[] as &[&dyn rusqlite::ToSql],
+                |row| row.get(0)
+            )
+            .unwrap()
         );
     }
 
@@ -1601,7 +1698,7 @@ mod tests {
             .sql_conn()
             .query_row::<u32, _, _>(
                 "SELECT COUNT(value) FROM metadata_table",
-                NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
                 |row| row.get(0),
             )
             .unwrap();
@@ -1701,7 +1798,10 @@ mod tests {
         // should not be in the marf.
         assert_eq!(
             conn.get_contract_hash(&contract_identifier).unwrap_err(),
-            CheckErrors::NoSuchContract(contract_identifier.to_string()).into()
+            clarity::vm::errors::RuntimeCheckErrorKind::NoSuchContract(
+                contract_identifier.to_string()
+            )
+            .into()
         );
 
         let sql = conn.get_side_store();
@@ -1710,7 +1810,7 @@ mod tests {
             genesis_metadata_entries,
             sql.query_row::<u32, _, _>(
                 "SELECT COUNT(value) FROM metadata_table",
-                NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
                 |row| row.get(0)
             )
             .unwrap()
@@ -1722,7 +1822,7 @@ mod tests {
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
         let contract_identifier = QualifiedContractIdentifier::local("foo").unwrap();
-        let sender = StandardPrincipalData::transient().into();
+        let sender: PrincipalData = StandardPrincipalData::transient().into();
 
         clarity_instance
             .begin_test_genesis_block(
@@ -1809,13 +1909,13 @@ mod tests {
                     )
                 })
                 .unwrap_err();
-            let result_value = if let Error::AbortedByCallback(v, ..) = e {
+            let result_value = if let Error::AbortedByCallback { output: v, .. } = e {
                 v.unwrap()
             } else {
                 panic!("Expects a AbortedByCallback error")
             };
 
-            assert_eq!(result_value, Value::okay(Value::Int(10)).unwrap());
+            assert_eq!(*result_value, Value::okay(Value::Int(10)).unwrap());
 
             // prior transaction should have rolled back due to abort call back!
             assert_eq!(
@@ -1875,7 +1975,7 @@ mod tests {
 
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
-        let sender = StandardPrincipalData::transient().into();
+        let sender: PrincipalData = StandardPrincipalData::transient().into();
 
         let spending_cond = TransactionSpendingCondition::Singlesig(SinglesigSpendingCondition {
             signer: Hash160([0x11u8; 20]),
@@ -1893,7 +1993,7 @@ mod tests {
             TransactionAuth::Standard(spending_cond.clone()),
             TransactionPayload::SmartContract(
                 TransactionSmartContract {
-                    name: "hello-world".into(),
+                    name: "hello-world".try_into().expect("valid test name"),
                     code_body: StacksString::from_str(contract).unwrap(),
                 },
                 None,
@@ -1906,7 +2006,7 @@ mod tests {
             TransactionAuth::Standard(spending_cond.clone()),
             TransactionPayload::SmartContract(
                 TransactionSmartContract {
-                    name: "hello-world".into(),
+                    name: "hello-world".try_into().expect("valid test name"),
                     code_body: StacksString::from_str(contract).unwrap(),
                 },
                 None,
@@ -1924,9 +2024,11 @@ mod tests {
             TransactionVersion::Mainnet,
             TransactionAuth::Standard(spending_cond.clone()),
             TransactionPayload::ContractCall(TransactionContractCall {
-                address: sender,
-                contract_name: "hello-world".into(),
-                function_name: "foo".into(),
+                address: stacks_common::types::chainstate::StacksAddress::from(
+                    StandardPrincipalData::transient(),
+                ),
+                contract_name: "hello-world".try_into().expect("valid test name"),
+                function_name: "foo".try_into().expect("valid test name"),
                 function_args: vec![],
             }),
         );
@@ -1987,10 +2089,26 @@ mod tests {
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
         let contract_identifier = QualifiedContractIdentifier::local("foo").unwrap();
-        let sender = StandardPrincipalData::transient().into();
+        let sender: PrincipalData = StandardPrincipalData::transient().into();
 
         pub struct BlockLimitBurnStateDB {}
         impl BurnStateDB for BlockLimitBurnStateDB {
+            fn get_tip_burn_block_height(&self) -> Option<u32> {
+                Some(0)
+            }
+            fn get_tip_sortition_id(&self) -> Option<SortitionId> {
+                Some(SortitionId([0; 32]))
+            }
+            fn get_v3_unlock_height(&self) -> u32 {
+                u32::MAX
+            }
+            fn get_pox_4_activation_height(&self) -> u32 {
+                u32::MAX
+            }
+            fn get_pox_5_activation_height(&self) -> u32 {
+                u32::MAX
+            }
+
             fn get_burn_block_height(&self, _sortition_id: &SortitionId) -> Option<u32> {
                 None
             }
@@ -2055,9 +2173,7 @@ mod tests {
             ) -> std::option::Option<stacks_common::types::chainstate::SortitionId> {
                 todo!()
             }
-            fn get_ast_rules(&self, _: u32) -> ASTRules {
-                todo!()
-            }
+
             fn get_pox_payout_addrs(
                 &self,
                 _: u32,

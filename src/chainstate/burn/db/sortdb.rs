@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::ASTRules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -23,7 +24,6 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::{cmp, fmt, fs, str::FromStr};
 
-use clarity::vm::ast::ASTRules;
 use clarity::vm::costs::ExecutionCost;
 use rand;
 use rand::RngCore;
@@ -31,7 +31,7 @@ use rusqlite::types::ToSql;
 use rusqlite::Row;
 use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, NO_PARAMS};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha512_256};
 
 use crate::address::AddressHashMode;
@@ -1502,7 +1502,7 @@ impl SortitionDB {
         let ast_rule_sets: Vec<(ASTRules, u64)> = query_rows(
             conn,
             "SELECT * FROM ast_rule_heights ORDER BY block_height ASC",
-            NO_PARAMS,
+            &[] as &[&dyn rusqlite::ToSql],
         )?;
 
         assert!(ast_rule_sets.len() > 0);
@@ -1838,13 +1838,13 @@ impl SortitionDB {
     /// Load up all snapshots, in ascending order by block height.  Great for testing!
     pub fn get_all_snapshots(&self) -> Result<Vec<BlockSnapshot>, db_error> {
         let qry = "SELECT * FROM snapshots ORDER BY block_height ASC";
-        query_rows(self.conn(), qry, NO_PARAMS)
+        query_rows(self.conn(), qry, &[] as &[&dyn rusqlite::ToSql])
     }
 
     /// Return the size of the snapshots table, for test.
     pub fn count_snapshots(&self) -> Result<Option<u64>, db_error> {
         let qry = "SELECT count(*) FROM snapshots";
-        query_row(self.conn(), qry, NO_PARAMS)
+        query_row(self.conn(), qry, &[] as &[&dyn rusqlite::ToSql])
     }
     /// Get the schema version of a sortition DB, given the path to it.
     /// Returns the version string, if it exists
@@ -1867,9 +1867,11 @@ impl SortitionDB {
         let index_path = db_mkdirs(path)?;
         let marf = SortitionDB::open_index(&index_path)?;
         let sql = "SELECT MAX(block_height) FROM snapshots";
-        Ok(query_rows(&marf.sqlite_conn(), sql, NO_PARAMS)?
-            .pop()
-            .expect("BUG: no snapshots in block_snapshots"))
+        Ok(
+            query_rows(&marf.sqlite_conn(), sql, &[] as &[&dyn rusqlite::ToSql])?
+                .pop()
+                .expect("BUG: no snapshots in block_snapshots"),
+        )
     }
 
     /// Is a particular database version supported by a given epoch?
@@ -1914,7 +1916,15 @@ impl SortitionDB {
                     || version == "6"
                     || version == "7"
             }
-            StacksEpochId::Epoch24 => {
+            StacksEpochId::Epoch24
+            | StacksEpochId::Epoch25
+            | StacksEpochId::Epoch30
+            | StacksEpochId::Epoch31
+            | StacksEpochId::Epoch32
+            | StacksEpochId::Epoch33
+            | StacksEpochId::Epoch34
+            | StacksEpochId::Epoch40
+            | StacksEpochId::Epoch41 => {
                 version == "3"
                     || version == "4"
                     || version == "5"
@@ -1929,7 +1939,7 @@ impl SortitionDB {
         let version = conn
             .query_row(
                 "SELECT MAX(version) from db_config",
-                rusqlite::NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
                 |row| row.get(0),
             )
             .optional()?;
@@ -2488,7 +2498,7 @@ impl SortitionDB {
         );
         Ok(BurnchainView {
             burn_block_height: chain_tip.block_height,
-            burn_block_hash: chain_tip.burn_header_hash,
+            burn_block_hash: chain_tip.burn_header_hash.clone(),
             burn_stable_block_height: stable_block_height,
             burn_stable_block_hash: burn_stable_block_hash,
             last_burn_block_hashes: last_burn_block_hashes,
@@ -2514,7 +2524,7 @@ impl SortitionDB {
     /// Break ties deterministically by ordering on burnchain block hash.
     pub fn get_canonical_burn_chain_tip(conn: &Connection) -> Result<BlockSnapshot, db_error> {
         let qry = "SELECT * FROM snapshots WHERE pox_valid = 1 ORDER BY block_height DESC, burn_header_hash ASC LIMIT 1";
-        query_row(conn, qry, NO_PARAMS)
+        query_row(conn, qry, &[] as &[&dyn rusqlite::ToSql])
             .map(|opt| opt.expect("CORRUPTION: No canonical burnchain tip"))
     }
 
@@ -2522,7 +2532,10 @@ impl SortitionDB {
     /// Break ties deterministically by ordering on burnchain block hash.
     pub fn get_canonical_chain_tip_bhh(conn: &Connection) -> Result<BurnchainHeaderHash, db_error> {
         let qry = "SELECT burn_header_hash FROM snapshots WHERE pox_valid = 1 ORDER BY block_height DESC, burn_header_hash ASC LIMIT 1";
-        match conn.query_row(qry, NO_PARAMS, |row| row.get(0)).optional() {
+        match conn
+            .query_row(qry, &[] as &[&dyn rusqlite::ToSql], |row| row.get(0))
+            .optional()
+        {
             Ok(opt) => Ok(opt.expect("CORRUPTION: No canonical burnchain tip")),
             Err(e) => Err(db_error::from(e)),
         }
@@ -2532,7 +2545,10 @@ impl SortitionDB {
     /// Break ties deterministically by ordering on burnchain block hash.
     pub fn get_canonical_sortition_tip(conn: &Connection) -> Result<SortitionId, db_error> {
         let qry = "SELECT sortition_id FROM snapshots WHERE pox_valid = 1 ORDER BY block_height DESC, burn_header_hash ASC LIMIT 1";
-        match conn.query_row(qry, NO_PARAMS, |row| row.get(0)).optional() {
+        match conn
+            .query_row(qry, &[] as &[&dyn rusqlite::ToSql], |row| row.get(0))
+            .optional()
+        {
             Ok(opt) => Ok(opt.expect("CORRUPTION: No canonical burnchain tip")),
             Err(e) => Err(db_error::from(e)),
         }
@@ -2698,7 +2714,7 @@ impl SortitionDB {
         match conn
             .query_row(
                 "SELECT IFNULL(MAX(arrival_index), 0) FROM snapshots",
-                NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
                 |row| Ok(u64::from_row(row).expect("Expected u64 in database")),
             )
             .optional()?
@@ -3023,7 +3039,7 @@ impl SortitionDB {
     /// Get all StacksEpochs, in order by ascending start height
     pub fn get_stacks_epochs(conn: &DBConn) -> Result<Vec<StacksEpoch>, db_error> {
         let sql = "SELECT * FROM epochs ORDER BY start_block_height ASC";
-        query_rows(conn, sql, NO_PARAMS)
+        query_rows(conn, sql, &[] as &[&dyn rusqlite::ToSql])
     }
 
     pub fn get_stacks_epoch_by_epoch_id(

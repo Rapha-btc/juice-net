@@ -57,12 +57,15 @@ impl StacksAddressExtensions for StacksAddress {
     }
 
     fn as_clarity_tuple(&self) -> TupleData {
-        let version = Value::buff_from_byte(AddressHashMode::from_version(self.version) as u8);
-        let hashbytes = Value::buff_from(Vec::from(self.bytes.0.clone()))
+        let version = Value::buff_from_byte(AddressHashMode::from_version(self.version()) as u8);
+        let hashbytes = Value::buff_from(Vec::from(self.bytes().0.clone()))
             .expect("BUG: hash160 bytes do not fit in Clarity Value");
         TupleData::from_data(vec![
-            ("version".into(), version),
-            ("hashbytes".into(), hashbytes),
+            ("version".try_into().expect("valid Clarity name"), version),
+            (
+                "hashbytes".try_into().expect("valid Clarity name"),
+                hashbytes,
+            ),
         ])
         .expect("BUG: StacksAddress byte representation does not fit in Clarity Value")
     }
@@ -81,10 +84,7 @@ mod test {
 
     #[test]
     fn tx_stacks_address_codec() {
-        let addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let addr_bytes = vec![
             // version
             0x01, // bytes
@@ -99,7 +99,7 @@ mod test {
     fn tx_stacks_address_valid_p2pkh() {
         // p2pkh should accept compressed or uncompressed
         assert_eq!(StacksAddress::from_public_keys(1, &AddressHashMode::SerializeP2PKH, 1, &vec![PubKey::from_hex("04b7c7cbe36a1aed38c6324b143584a1e822bbf0c4435b102f0497ccb592baf8e964a5a270f9348285595b78855c3e33dc36708e34f9abdeeaad4d2977cb81e3a1").unwrap()]),
-                   Some(StacksAddress { version: 1, bytes: Hash160::from_hex("560ee9d7f5694dd4dbeddf55eff16bcc05409fef").unwrap() }));
+                   Some(StacksAddress::new(1, Hash160::from_hex("560ee9d7f5694dd4dbeddf55eff16bcc05409fef").unwrap()).expect("valid test address")));
 
         assert_eq!(
             StacksAddress::from_public_keys(
@@ -111,10 +111,13 @@ mod test {
                 )
                 .unwrap()]
             ),
-            Some(StacksAddress {
-                version: 2,
-                bytes: Hash160::from_hex("e3771b5724d9a8daca46052bab5d0f533cd1e619").unwrap()
-            })
+            Some(
+                StacksAddress::new(
+                    2,
+                    Hash160::from_hex("e3771b5724d9a8daca46052bab5d0f533cd1e619").unwrap()
+                )
+                .expect("valid test address")
+            )
         );
 
         // should fail if we have too many signatures
@@ -148,10 +151,13 @@ mod test {
                 )
                 .unwrap()]
             ),
-            Some(StacksAddress {
-                version: 4,
-                bytes: Hash160::from_hex("384d172898686fd0337fba27843add64cbe684f1").unwrap()
-            })
+            Some(
+                StacksAddress::new(
+                    4,
+                    Hash160::from_hex("384d172898686fd0337fba27843add64cbe684f1").unwrap()
+                )
+                .expect("valid test address")
+            )
         );
     }
 
@@ -178,16 +184,19 @@ mod test {
                     .unwrap()
                 ]
             ),
-            Some(StacksAddress {
-                version: 5,
-                bytes: Hash160::from_hex("b01162ecda72c57ed419f7966ec4e8dd7987c704").unwrap()
-            })
+            Some(
+                StacksAddress::new(
+                    5,
+                    Hash160::from_hex("b01162ecda72c57ed419f7966ec4e8dd7987c704").unwrap()
+                )
+                .expect("valid test address")
+            )
         );
 
         assert_eq!(StacksAddress::from_public_keys(6, &AddressHashMode::SerializeP2SH, 2, &vec![PubKey::from_hex("04b30fafab3a12372c5d150d567034f37d60a91168009a779498168b0e9d8ec7f259fc6bc2f317febe245344d9e11912427cee095b64418719207ac502e8cff0ce").unwrap(),
                                                                                                 PubKey::from_hex("04ce61f1d155738a5e434fc8a61c3e104f891d1ec71576e8ad85abb68b34670d35c61aec8a973b3b7d68c7325b03c1d18a82e88998b8307afeaa491c1e45e46255").unwrap(),
                                                                                                 PubKey::from_hex("04ef2340518b5867b23598a9cf74611f8b98064f7d55cdb8c107c67b5efcbc5c771f112f919b00a6c6c5f51f7c63e1762fe9fac9b66ec75a053db7f51f4a52712b").unwrap()]),
-                   Some(StacksAddress { version: 6, bytes: Hash160::from_hex("1003ab7fc0ba18a343da2818c560109c170cdcbb").unwrap() }));
+                   Some(StacksAddress::new(6, Hash160::from_hex("1003ab7fc0ba18a343da2818c560109c170cdcbb").unwrap()).expect("valid test address")));
     }
 
     #[test]
@@ -213,10 +222,13 @@ mod test {
                     .unwrap()
                 ]
             ),
-            Some(StacksAddress {
-                version: 7,
-                bytes: Hash160::from_hex("57130f08a480e7518c1d685e8bb88008d90a0a60").unwrap()
-            })
+            Some(
+                StacksAddress::new(
+                    7,
+                    Hash160::from_hex("57130f08a480e7518c1d685e8bb88008d90a0a60").unwrap()
+                )
+                .expect("valid test address")
+            )
         );
 
         assert_eq!(StacksAddress::from_public_keys(8, &AddressHashMode::SerializeP2PKH, 2, &vec![PubKey::from_hex("04b30fafab3a12372c5d150d567034f37d60a91168009a779498168b0e9d8ec7f259fc6bc2f317febe245344d9e11912427cee095b64418719207ac502e8cff0ce").unwrap(),

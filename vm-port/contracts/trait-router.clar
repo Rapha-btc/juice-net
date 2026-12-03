@@ -1,0 +1,6 @@
+(use-trait ft .sip010.sip-010-trait)
+(use-trait nft .sip009.nft-trait)
+(define-public (send-ft (token <ft>) (amount uint) (recipient principal))
+  (contract-call? token transfer amount tx-sender recipient none))
+(define-public (send-nft (token <nft>) (id uint) (recipient principal))
+  (contract-call? token transfer id tx-sender recipient))

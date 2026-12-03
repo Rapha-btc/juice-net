@@ -229,7 +229,7 @@ impl TestMiner {
         );
         match self.vrf_key_map.get(vrf_pubkey) {
             Some(ref prover_key) => {
-                let proof = VRF::prove(prover_key, &last_sortition_hash.as_bytes().to_vec());
+                let proof = VRF::prove(prover_key, &last_sortition_hash.as_bytes().to_vec())?;
                 let valid =
                     match VRF::verify(vrf_pubkey, &proof, &last_sortition_hash.as_bytes().to_vec())
                     {
@@ -576,9 +576,9 @@ impl TestBurnchainFork {
 
             self.blocks.push(block);
             self.mined += 1;
-            self.tip_index_root = snapshot.index_root;
-            self.tip_header_hash = snapshot.burn_header_hash;
-            self.tip_sortition_id = snapshot.sortition_id;
+            self.tip_index_root = snapshot.index_root.clone();
+            self.tip_header_hash = snapshot.burn_header_hash.clone();
+            self.tip_sortition_id = snapshot.sortition_id.clone();
         }
 
         // give back the new chain tip
@@ -610,9 +610,9 @@ impl TestBurnchainFork {
 
             self.blocks.push(block);
             self.mined += 1;
-            self.tip_index_root = snapshot.index_root;
-            self.tip_header_hash = snapshot.burn_header_hash;
-            self.tip_sortition_id = snapshot.sortition_id;
+            self.tip_index_root = snapshot.index_root.clone();
+            self.tip_header_hash = snapshot.burn_header_hash.clone();
+            self.tip_sortition_id = snapshot.sortition_id.clone();
         }
 
         // give back the new chain tip
@@ -1229,17 +1229,18 @@ fn create_stacks_events_failures_withdraw_nft() {
 #[test]
 fn create_stacks_event_block_for_block_commit() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and two skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1309,17 +1310,18 @@ fn create_stacks_event_block_for_block_commit() {
 #[test]
 fn create_stacks_event_block_for_deposit_stx() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1404,17 +1406,18 @@ fn create_stacks_event_block_for_deposit_stx() {
 #[test]
 fn create_stacks_event_block_for_deposit_ft() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1499,17 +1502,18 @@ fn create_stacks_event_block_for_deposit_ft() {
 #[test]
 fn create_stacks_event_block_for_deposit_nft() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1597,17 +1601,18 @@ fn create_stacks_event_block_for_deposit_nft() {
 #[test]
 fn create_stacks_event_block_for_withdraw_stx() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1692,17 +1697,18 @@ fn create_stacks_event_block_for_withdraw_stx() {
 #[test]
 fn create_stacks_event_block_for_withdraw_ft() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),
@@ -1791,17 +1797,18 @@ fn create_stacks_event_block_for_withdraw_ft() {
 #[test]
 fn create_stacks_event_block_for_withdraw_nft() {
     let watched_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [3; 20]),
-        "subnet-contract-1".into(),
+        StandardPrincipalData::new(1, [3; 20]).expect("valid test principal"),
+        "subnet-contract-1".try_into().expect("valid test name"),
     );
 
     let ignored_contract = QualifiedContractIdentifier::new(
-        StandardPrincipalData(1, [2; 20]),
-        "subnet-contract-2".into(),
+        StandardPrincipalData::new(1, [2; 20]).expect("valid test principal"),
+        "subnet-contract-2".try_into().expect("valid test name"),
     );
 
     // include one "good" event in the block, and three skipped events
     let input = NewBlock {
+            block_time: None,
         block_height: 1,
         burn_block_time: 0,
         index_block_hash: StacksBlockId([1; 32]),

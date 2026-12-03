@@ -35,7 +35,7 @@ use regex::Regex;
 use rusqlite::{
     blob::Blob,
     types::{FromSql, ToSql},
-    Connection, Error as SqliteError, OptionalExtension, Transaction, NO_PARAMS,
+    Connection, Error as SqliteError, OptionalExtension, Transaction,
 };
 
 use crate::chainstate::stacks::index::bits::{
@@ -124,7 +124,9 @@ pub fn create_tables_if_needed(conn: &mut Connection) -> Result<(), Error> {
 fn get_schema_version(conn: &Connection) -> u64 {
     // if the table doesn't exist, then the version is 1.
     let sql = "SELECT version FROM schema_version";
-    match conn.query_row(sql, NO_PARAMS, |row| row.get::<_, i64>("version")) {
+    match conn.query_row(sql, &[] as &[&dyn rusqlite::ToSql], |row| {
+        row.get::<_, i64>("version")
+    }) {
         Ok(x) => x as u64,
         Err(e) => {
             debug!("Failed to get schema version: {:?}", &e);
@@ -137,7 +139,9 @@ fn get_schema_version(conn: &Connection) -> u64 {
 fn get_migrated_version(conn: &Connection) -> u64 {
     // if the table doesn't exist, then the version is 1.
     let sql = "SELECT version FROM migrated_version";
-    match conn.query_row(sql, NO_PARAMS, |row| row.get::<_, i64>("version")) {
+    match conn.query_row(sql, &[] as &[&dyn rusqlite::ToSql], |row| {
+        row.get::<_, i64>("version")
+    }) {
         Ok(x) => x as u64,
         Err(e) => {
             debug!("Failed to get schema version: {:?}", &e);
@@ -235,7 +239,7 @@ pub fn get_block_hash<T: MarfTrieId>(conn: &Connection, local_id: u32) -> Result
     let result = conn
         .query_row(
             "SELECT block_hash FROM marf_data WHERE block_id = ?",
-            &[local_id],
+            [local_id],
             |row| row.get("block_hash"),
         )
         .optional()?;
@@ -412,25 +416,13 @@ pub fn write_trie_blob_to_unconfirmed<T: MarfTrieId>(
 
 /// Open a trie blob. Returns a Blob<'a> readable/writeable handle to it.
 pub fn open_trie_blob<'a>(conn: &'a Connection, block_id: u32) -> Result<Blob<'a>, Error> {
-    let blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        true,
-    )?;
+    let blob = conn.blob_open("main", "marf_data", "data", block_id.into(), true)?;
     Ok(blob)
 }
 
 /// Open a trie blob. Returns a Blob<'a> readable handle to it.
 pub fn open_trie_blob_readonly<'a>(conn: &'a Connection, block_id: u32) -> Result<Blob<'a>, Error> {
-    let blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        false,
-    )?;
+    let blob = conn.blob_open("main", "marf_data", "data", block_id.into(), false)?;
     Ok(blob)
 }
 
@@ -441,10 +433,10 @@ pub fn read_all_block_hashes_and_roots<T: MarfTrieId>(
     let mut s = conn.prepare(
         "SELECT block_hash, data FROM marf_data WHERE unconfirmed = 0 ORDER BY block_hash",
     )?;
-    let rows = s.query_and_then(NO_PARAMS, |row| {
+    let rows = s.query_and_then([], |row| {
         let block_hash: T = row.get_unwrap("block_hash");
         let data = row
-            .get_raw("data")
+            .get_ref_unwrap("data")
             .as_blob()
             .expect("DB Corruption: MARF data is non-blob");
         let start = TrieStorageConnection::<T>::root_ptr_disk() as usize;
@@ -461,13 +453,7 @@ pub fn read_node_hash_bytes<W: Write>(
     block_id: u32,
     ptr: &TriePtr,
 ) -> Result<(), Error> {
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", block_id.into(), true)?;
     let hash_buff = bits_read_node_hash_bytes(&mut blob, ptr)?;
     w.write_all(&hash_buff).map_err(|e| e.into())
 }
@@ -484,13 +470,7 @@ pub fn read_node_hash_bytes_by_bhh<W: Write, T: MarfTrieId>(
         &[bhh],
         |r| r.get("block_id"),
     )?;
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        row_id,
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", row_id, true)?;
     let hash_buff = bits_read_node_hash_bytes(&mut blob, ptr)?;
     w.write_all(&hash_buff).map_err(|e| e.into())
 }
@@ -501,13 +481,7 @@ pub fn read_node_type(
     block_id: u32,
     ptr: &TriePtr,
 ) -> Result<(TrieNodeType, TrieHash), Error> {
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", block_id.into(), true)?;
     read_nodetype(&mut blob, ptr)
 }
 
@@ -517,13 +491,7 @@ pub fn read_node_type_nohash(
     block_id: u32,
     ptr: &TriePtr,
 ) -> Result<TrieNodeType, Error> {
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", block_id.into(), true)?;
     read_nodetype_nohash(&mut blob, ptr)
 }
 
@@ -553,7 +521,7 @@ pub fn get_external_trie_offset_length_by_bhh<T: MarfTrieId>(
 /// which the next trie will be appended.
 pub fn get_external_blobs_length(conn: &Connection) -> Result<u64, Error> {
     let qry = "SELECT (external_offset + external_length) AS blobs_length FROM marf_data ORDER BY external_offset DESC LIMIT 1";
-    let max_len = query_row(conn, qry, NO_PARAMS)?.unwrap_or(0);
+    let max_len = query_row(conn, qry, &[] as &[&dyn rusqlite::ToSql])?.unwrap_or(0);
     Ok(max_len)
 }
 
@@ -570,12 +538,12 @@ pub fn detect_partial_migration(conn: &Connection) -> Result<bool, Error> {
     let num_migrated = query_count(
         conn,
         "SELECT COUNT(*) FROM marf_data WHERE external_offset = 0 AND external_length = 0 AND unconfirmed = 0",
-        NO_PARAMS,
+        &[] as &[&dyn rusqlite::ToSql],
     )?;
     let num_not_migrated = query_count(
         conn,
         "SELECT COUNT(*) FROM marf_data WHERE external_offset != 0 AND external_length != 0 AND unconfirmed = 0",
-        NO_PARAMS,
+        &[] as &[&dyn rusqlite::ToSql],
     )?;
     Ok(num_migrated > 0 && num_not_migrated > 0)
 }
@@ -595,13 +563,7 @@ pub fn get_node_hash_bytes(
     block_id: u32,
     ptr: &TriePtr,
 ) -> Result<TrieHash, Error> {
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        block_id.into(),
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", block_id.into(), true)?;
     let hash_buff = bits_read_node_hash_bytes(&mut blob, ptr)?;
     Ok(TrieHash(hash_buff))
 }
@@ -616,13 +578,7 @@ pub fn get_node_hash_bytes_by_bhh<T: MarfTrieId>(
         &[bhh],
         |r| r.get("block_id"),
     )?;
-    let mut blob = conn.blob_open(
-        rusqlite::DatabaseName::Main,
-        "marf_data",
-        "data",
-        row_id,
-        true,
-    )?;
+    let mut blob = conn.blob_open("main", "marf_data", "data", row_id, true)?;
     let hash_buff = bits_read_node_hash_bytes(&mut blob, ptr)?;
     Ok(TrieHash(hash_buff))
 }
@@ -679,7 +635,7 @@ pub fn lock_bhh_for_extension<T: MarfTrieId>(
 pub fn count_blocks(conn: &Connection) -> Result<u32, Error> {
     let result = conn.query_row(
         "SELECT IFNULL(MAX(block_id), 0) AS count FROM marf_data WHERE unconfirmed = 0",
-        NO_PARAMS,
+        &[] as &[&dyn rusqlite::ToSql],
         |row| row.get("count"),
     )?;
     Ok(result)
@@ -713,13 +669,19 @@ pub fn drop_unconfirmed_trie<T: MarfTrieId>(conn: &Connection, bhh: &T) -> Resul
 }
 
 pub fn clear_lock_data(conn: &Connection) -> Result<(), Error> {
-    conn.execute("DELETE FROM block_extension_locks", NO_PARAMS)?;
+    conn.execute(
+        "DELETE FROM block_extension_locks",
+        &[] as &[&dyn rusqlite::ToSql],
+    )?;
     Ok(())
 }
 
 pub fn clear_tables(tx: &Transaction) -> Result<(), Error> {
-    tx.execute("DELETE FROM block_extension_locks", NO_PARAMS)?;
-    tx.execute("DELETE FROM marf_data", NO_PARAMS)?;
-    tx.execute("DELETE FROM mined_blocks", NO_PARAMS)?;
+    tx.execute(
+        "DELETE FROM block_extension_locks",
+        &[] as &[&dyn rusqlite::ToSql],
+    )?;
+    tx.execute("DELETE FROM marf_data", &[] as &[&dyn rusqlite::ToSql])?;
+    tx.execute("DELETE FROM mined_blocks", &[] as &[&dyn rusqlite::ToSql])?;
     Ok(())
 }

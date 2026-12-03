@@ -158,7 +158,7 @@ impl Keychain {
         };
 
         // Generate the proof
-        let proof = VRF::prove(&vrf_sk, &bytes.to_vec());
+        let proof = VRF::prove(&vrf_sk, &bytes.to_vec())?;
         // Ensure that the proof is valid by verifying
         let is_valid = match VRF::verify(vrf_pk, &proof, &bytes.to_vec()) {
             Ok(v) => v,
@@ -222,11 +222,15 @@ impl Keychain {
 
     pub fn get_transaction_auth(&self) -> Option<TransactionAuth> {
         match self.hash_mode {
-            AddressHashMode::SerializeP2PKH => TransactionAuth::from_p2pkh(&self.secret_keys[0]),
+            AddressHashMode::SerializeP2PKH => {
+                TransactionAuth::from_p2pkh(&self.secret_keys[0].clone())
+            }
             AddressHashMode::SerializeP2SH => {
                 TransactionAuth::from_p2sh(&self.secret_keys, self.threshold)
             }
-            AddressHashMode::SerializeP2WPKH => TransactionAuth::from_p2wpkh(&self.secret_keys[0]),
+            AddressHashMode::SerializeP2WPKH => {
+                TransactionAuth::from_p2wpkh(&self.secret_keys[0].clone())
+            }
             AddressHashMode::SerializeP2WSH => {
                 TransactionAuth::from_p2wsh(&self.secret_keys, self.threshold)
             }
@@ -248,6 +252,6 @@ impl Keychain {
     }
 
     pub fn generate_op_signer(&self) -> BurnchainOpSigner {
-        BurnchainOpSigner::new(self.secret_keys[0], false)
+        BurnchainOpSigner::new(self.secret_keys[0].clone(), false)
     }
 }

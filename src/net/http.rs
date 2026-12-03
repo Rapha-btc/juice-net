@@ -3217,8 +3217,9 @@ impl HttpRequestType {
                     content_type,
                     |fd| stacks_height_headers(fd, md),
                 )?;
-                fd.write_all(&request_body_bytes)
-                    .map_err(net_error::WriteError)?;
+                fd.write_all(&request_body_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             HttpRequestType::PostBlock(md, _ch, block) => {
                 let mut block_bytes = vec![];
@@ -3235,7 +3236,9 @@ impl HttpRequestType {
                     Some(&HttpContentType::Bytes),
                     |fd| stacks_height_headers(fd, md),
                 )?;
-                fd.write_all(&block_bytes).map_err(net_error::WriteError)?;
+                fd.write_all(&block_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             HttpRequestType::PostMicroblock(md, mb, ..) => {
                 let mut mb_bytes = vec![];
@@ -3252,7 +3255,9 @@ impl HttpRequestType {
                     Some(&HttpContentType::Bytes),
                     |fd| stacks_height_headers(fd, md),
                 )?;
-                fd.write_all(&mb_bytes).map_err(net_error::WriteError)?;
+                fd.write_all(&mb_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             HttpRequestType::GetMapEntry(
                 md,
@@ -3263,8 +3268,9 @@ impl HttpRequestType {
                 ..,
             ) => {
                 let mut request_bytes = vec![];
-                key.serialize_write(&mut request_bytes)
-                    .map_err(net_error::WriteError)?;
+                key.serialize_write(&mut request_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
                 let request_json = format!("\"{}\"", to_hex(&request_bytes));
 
                 HttpRequestPreamble::new_serialized(
@@ -3278,8 +3284,9 @@ impl HttpRequestType {
                     Some(&HttpContentType::JSON),
                     |fd| stacks_height_headers(fd, md),
                 )?;
-                fd.write_all(&request_json.as_bytes())
-                    .map_err(net_error::WriteError)?;
+                fd.write_all(&request_json.as_bytes()).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             HttpRequestType::CallReadOnlyFunction(
                 md,
@@ -3293,8 +3300,12 @@ impl HttpRequestType {
                 let mut args = vec![];
                 for arg in func_args.iter() {
                     let mut arg_bytes = vec![];
-                    arg.serialize_write(&mut arg_bytes)
-                        .map_err(net_error::WriteError)?;
+                    arg.serialize_write(&mut arg_bytes).map_err(|e| {
+                        net_error::WriteError(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            e.to_string(),
+                        ))
+                    })?;
                     args.push(to_hex(&arg_bytes));
                 }
 
@@ -3321,8 +3332,9 @@ impl HttpRequestType {
                     Some(&HttpContentType::JSON),
                     |fd| stacks_height_headers(fd, md),
                 )?;
-                fd.write_all(&request_body_bytes)
-                    .map_err(net_error::WriteError)?;
+                fd.write_all(&request_body_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             HttpRequestType::MemPoolQuery(md, query, ..) => {
                 let request_body_bytes = query.serialize_to_vec();
@@ -3337,8 +3349,9 @@ impl HttpRequestType {
                     Some(&HttpContentType::Bytes),
                     empty_headers,
                 )?;
-                fd.write_all(&request_body_bytes)
-                    .map_err(net_error::WriteError)?;
+                fd.write_all(&request_body_bytes).map_err(|e| {
+                    net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+                })?;
             }
             other_type => {
                 let md = other_type.metadata();
@@ -4211,8 +4224,9 @@ impl HttpResponseType {
             md.request_id,
             |ref mut fd| keep_alive_headers(fd, md),
         )?;
-        fd.write_all(message.as_bytes())
-            .map_err(net_error::WriteError)?;
+        fd.write_all(message.as_bytes()).map_err(|e| {
+            net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+        })?;
         Ok(())
     }
 
@@ -4293,8 +4307,12 @@ impl HttpResponseType {
             // no content-length, so send as chunk-encoded
             let mut write_state = HttpChunkedTransferWriterState::new(protocol.chunk_size as usize);
             let mut encoder = HttpChunkedTransferWriter::from_writer_state(fd, &mut write_state);
-            encoder.write_all(text).map_err(net_error::WriteError)?;
-            encoder.flush().map_err(net_error::WriteError)?;
+            encoder.write_all(text).map_err(|e| {
+                net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+            })?;
+            encoder.flush().map_err(|e| {
+                net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+            })?;
             Ok(())
         }
     }
@@ -4316,7 +4334,9 @@ impl HttpResponseType {
             serde_json::to_writer(&mut encoder, message).map_err(|e| {
                 net_error::SerializeError(format!("Failed to send as chunk-encoded JSON: {:?}", &e))
             })?;
-            encoder.flush().map_err(net_error::WriteError)?;
+            encoder.flush().map_err(|e| {
+                net_error::WriteError(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+            })?;
             Ok(())
         }
     }
@@ -6115,10 +6135,7 @@ mod test {
         .unwrap();
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let addr = auth.origin().address_testnet();
-        let recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
         let mut tx_stx_transfer = StacksTransaction::new(
             TransactionVersion::Testnet,

@@ -193,7 +193,7 @@ pub fn make_contract_publish(
     contract_name: &str,
     contract_content: &str,
 ) -> Vec<u8> {
-    let name = ContractName::from(contract_name);
+    let name = ContractName::try_from(contract_name).unwrap();
     let code_body = StacksString::from_string(&contract_content.to_string()).unwrap();
 
     let payload = TransactionSmartContract { name, code_body };
@@ -209,7 +209,7 @@ pub fn make_contract_publish_microblock_only(
     contract_name: &str,
     contract_content: &str,
 ) -> Vec<u8> {
-    let name = ContractName::from(contract_name);
+    let name = ContractName::try_from(contract_name).unwrap();
     let code_body = StacksString::from_string(&contract_content.to_string()).unwrap();
 
     let payload = TransactionSmartContract { name, code_body };
@@ -243,8 +243,10 @@ pub fn new_l1_test_conf(
     config.node.rpc_bind = "127.0.0.1:30443".into();
     config.node.p2p_bind = "127.0.0.1:30444".into();
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(to_addr(&broadcast_key).into(), "subnet-v3-0-1".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        to_addr(&broadcast_key).into(),
+        "subnet-v3-0-1".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -384,8 +386,8 @@ pub fn make_contract_call(
     function_name: &str,
     function_args: &[Value],
 ) -> Vec<u8> {
-    let contract_name = ContractName::from(contract_name);
-    let function_name = ClarityName::from(function_name);
+    let contract_name = ContractName::try_from(contract_name).unwrap();
+    let function_name = ClarityName::try_from(function_name).unwrap();
 
     let payload = TransactionContractCall {
         address: contract_addr.clone(),
@@ -407,8 +409,8 @@ pub fn make_contract_call_mblock_only(
     function_name: &str,
     function_args: &[Value],
 ) -> Vec<u8> {
-    let contract_name = ContractName::from(contract_name);
-    let function_name = ClarityName::from(function_name);
+    let contract_name = ContractName::try_from(contract_name).unwrap();
+    let function_name = ClarityName::try_from(function_name).unwrap();
 
     let payload = TransactionContractCall {
         address: contract_addr.clone(),

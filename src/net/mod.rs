@@ -2558,7 +2558,7 @@ pub mod test {
                 network_id: 0x80000000,
                 peer_version: 0x01020304,
                 current_block: start_block + (burnchain.consensus_hash_lifetime + 1) as u64,
-                private_key: Secp256k1PrivateKey::new(),
+                private_key: Secp256k1PrivateKey::random(),
                 private_key_expire: start_block + conn_opts.private_key_lifetime,
                 initial_neighbors: vec![],
                 asn4_entries: vec![],
@@ -2570,7 +2570,7 @@ pub mod test {
                 org: 0,
                 allowed: 0,
                 denied: 0,
-                data_url: "".into(),
+                data_url: "".try_into().expect("valid test name"),
                 test_name: "".into(),
                 initial_balances: vec![],
                 initial_lockups: vec![],
@@ -2714,7 +2714,7 @@ pub mod test {
             .unwrap();
 
             let first_burnchain_block_height = config.burnchain.first_block_height;
-            let first_burnchain_block_hash = config.burnchain.first_block_hash;
+            let first_burnchain_block_hash = config.burnchain.first_block_hash.clone();
 
             let _burnchain_blocks_db = BurnchainDB::connect(
                 &config.burnchain.get_burnchaindb_path(),
@@ -2772,7 +2772,7 @@ pub mod test {
                             stx_balance: STXBalance::zero(),
                         };
 
-                        let boot_code_auth = boot_code_tx_auth(boot_code_addr);
+                        let boot_code_auth = boot_code_tx_auth(boot_code_addr.clone());
 
                         debug!(
                             "Instantiate test-specific boot code contract '{}.{}' ({} bytes)...",
@@ -3397,7 +3397,7 @@ pub mod test {
             txs: &[StacksTransaction],
             coinbase_nonce: &mut usize,
         ) -> StacksBlockId {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
             let tip =
@@ -3420,7 +3420,7 @@ pub mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
                     let (anchored_block, _size, _cost) =

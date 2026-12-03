@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::build_ast_with_rules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -28,7 +29,6 @@ use rand::thread_rng;
 use rand::Rng;
 use rand::RngCore;
 use rusqlite::Connection;
-use rusqlite::DatabaseName;
 use rusqlite::{Error as sqlite_error, OptionalExtension};
 
 use crate::burnchains::AssetType;
@@ -61,9 +61,8 @@ use crate::util_lib::db::{
     tx_busy_handler, DBConn, FromColumn, FromRow,
 };
 use crate::util_lib::strings::StacksString;
-pub use clarity::vm::analysis::errors::{CheckError, CheckErrors};
+pub use clarity::vm::analysis::errors::{StaticCheckError, StaticCheckErrorKind};
 use clarity::vm::analysis::run_analysis;
-use clarity::vm::ast::build_ast_with_rules;
 use clarity::vm::clarity::TransactionConnection;
 use clarity::vm::contexts::AssetMap;
 use clarity::vm::contracts::Contract;
@@ -144,7 +143,7 @@ pub enum MemPoolRejection {
     NotEnoughFunds(u128, u128),
     NoSuchContract,
     NoSuchPublicFunction,
-    BadFunctionArgument(CheckError),
+    BadFunctionArgument(StaticCheckError),
     ContractAlreadyExists(QualifiedContractIdentifier),
     PoisonMicroblocksDoNotConflict,
     NoAnchorBlockWithPubkeyHash(Hash160),
@@ -763,24 +762,39 @@ fn make_withdrawal_event(
     mainnet: bool,
 ) -> StacksTransactionEvent {
     let (withdrawal_type, withdrawal_value) = match token {
-        Token::Nft { id } => ("nft", ("id".into(), Value::UInt(id))),
-        Token::Ft { amount } => ("ft", ("amount".into(), Value::UInt(amount))),
+        Token::Nft { id } => (
+            "nft",
+            (
+                "id".try_into().expect("valid Clarity name"),
+                Value::UInt(id),
+            ),
+        ),
+        Token::Ft { amount } => (
+            "ft",
+            (
+                "amount".try_into().expect("valid Clarity name"),
+                Value::UInt(amount),
+            ),
+        ),
     };
 
     let values = vec![
-        ("sender".into(), Value::Principal(sender)),
         (
-            "event".into(),
+            "sender".try_into().expect("valid Clarity name"),
+            Value::Principal(sender),
+        ),
+        (
+            "event".try_into().expect("valid Clarity name"),
             Value::string_ascii_from_bytes("withdraw".into())
                 .expect("Supplied string was not ASCII"),
         ),
         (
-            "type".into(),
+            "type".try_into().expect("valid Clarity name"),
             Value::string_ascii_from_bytes(withdrawal_type.into())
                 .expect("Supplied string was not ASCII"),
         ),
         (
-            "asset-contract".into(),
+            "asset-contract".try_into().expect("valid Clarity name"),
             Value::Principal(PrincipalData::Contract(subnet_contract_id)),
         ),
         withdrawal_value,
@@ -1072,8 +1086,12 @@ impl StacksChainState {
         blocks_conn: &DBConn,
     ) -> Result<Vec<(ConsensusHash, BlockHeaderHash)>, Error> {
         let list_block_sql = "SELECT * FROM staging_blocks ORDER BY height".to_string();
-        let mut blocks = query_rows::<StagingBlock, _>(blocks_conn, &list_block_sql, NO_PARAMS)
-            .map_err(Error::DBError)?;
+        let mut blocks = query_rows::<StagingBlock, _>(
+            blocks_conn,
+            &list_block_sql,
+            &[] as &[&dyn rusqlite::ToSql],
+        )
+        .map_err(Error::DBError)?;
 
         Ok(blocks
             .drain(..)
@@ -1084,7 +1102,8 @@ impl StacksChainState {
     /// Get all stacks block headers.  Great for testing!
     pub fn get_all_staging_block_headers(blocks_conn: &DBConn) -> Result<Vec<StagingBlock>, Error> {
         let sql = "SELECT * FROM staging_blocks ORDER BY height".to_string();
-        query_rows::<StagingBlock, _>(blocks_conn, &sql, NO_PARAMS).map_err(Error::DBError)
+        query_rows::<StagingBlock, _>(blocks_conn, &sql, &[] as &[&dyn rusqlite::ToSql])
+            .map_err(Error::DBError)
     }
 
     /// Get a list of all microblocks' hashes, and their anchored blocks' hashes
@@ -1234,7 +1253,7 @@ impl StacksChainState {
             .map_err(|e| Error::DBError(db_error::SqliteError(e)))?;
 
         let mut rows = stmt
-            .query(sql_args)
+            .query(rusqlite::params_from_iter(sql_args))
             .map_err(|e| Error::DBError(db_error::SqliteError(e)))?;
 
         // gather
@@ -3284,7 +3303,7 @@ impl StacksChainState {
         stream.rowid = Some(rowid);
         let mut blob = blocks_conn
             .blob_open(
-                DatabaseName::Main,
+                "main",
                 "staging_microblocks_data",
                 "block_data",
                 rowid,
@@ -4032,7 +4051,7 @@ impl StacksChainState {
         microblocks: &Vec<StacksMicroblock>,
     ) -> Result<(), Error> {
         let conn = sort_ic.conn();
-        let stacks_tip_consensus_hash = snapshot.canonical_stacks_tip_consensus_hash;
+        let stacks_tip_consensus_hash = snapshot.canonical_stacks_tip_consensus_hash.clone();
         let parent_sn =
             SortitionDB::get_block_snapshot_consensus(&conn, &stacks_tip_consensus_hash)
                 .unwrap()
@@ -4160,7 +4179,8 @@ impl StacksChainState {
         // orphaned
         let sql = "SELECT * FROM staging_blocks WHERE processed = 0 AND orphaned = 1 ORDER BY RANDOM() LIMIT 1";
         let mut rows =
-            query_rows::<StagingBlock, _>(blocks_tx, sql, NO_PARAMS).map_err(Error::DBError)?;
+            query_rows::<StagingBlock, _>(blocks_tx, sql, &[] as &[&dyn rusqlite::ToSql])
+                .map_err(Error::DBError)?;
         if rows.len() == 0 {
             test_debug!("No orphans to remove");
             return Ok(false);
@@ -4299,7 +4319,7 @@ impl StacksChainState {
                 .map_err(|e| Error::DBError(db_error::SqliteError(e)))?;
 
             let mut rows = stmt
-                .query(NO_PARAMS)
+                .query([])
                 .map_err(|e| Error::DBError(db_error::SqliteError(e)))?;
 
             while let Some(row) = rows.next().map_err(|e| db_error::SqliteError(e))? {
@@ -4490,7 +4510,7 @@ impl StacksChainState {
         // is this stacks block the first of a new epoch?
         let (stacks_parent_epoch, sortition_epoch) = clarity_tx.with_clarity_db_readonly(|db| {
             (
-                db.get_clarity_epoch_version(),
+                db.get_clarity_epoch_version().expect("stored epoch"),
                 db.get_stacks_epoch(chain_tip_burn_header_height),
             )
         });
@@ -4615,8 +4635,17 @@ impl StacksChainState {
                         receipts.append(&mut clarity_tx.block.initialize_epoch_2_4()?);
                         applied = true;
                     }
-                    StacksEpochId::Epoch24 => {
-                        panic!("No defined transition from Epoch23 forward")
+                    StacksEpochId::Epoch24
+                    | StacksEpochId::Epoch25
+                    | StacksEpochId::Epoch30
+                    | StacksEpochId::Epoch31
+                    | StacksEpochId::Epoch32
+                    | StacksEpochId::Epoch33
+                    | StacksEpochId::Epoch34
+                    | StacksEpochId::Epoch40
+                    | StacksEpochId::Epoch41 => {
+                        return Err(Error::InvalidStacksBlock(
+                            "Epoch migration is unsupported; Juice net Clarity 6 requires fresh state".into()));
                     }
                 }
             }
@@ -4732,7 +4761,7 @@ impl StacksChainState {
                             post_condition_aborted: false,
                             stx_burned: 0,
                             contract_analysis: None,
-                            execution_cost: ExecutionCost::zero(),
+                            execution_cost: ExecutionCost::ZERO,
                             microblock_header: None,
                             tx_index: 0,
                         }
@@ -4948,15 +4977,15 @@ impl StacksChainState {
                     let miner_principal = PrincipalData::Standard(StandardPrincipalData::from(
                         miner_reward.address.clone(),
                     ));
-                    let mut snapshot = db.get_stx_balance_snapshot(&miner_principal);
-                    snapshot.credit(miner_reward_total);
+                    let mut snapshot = db.get_stx_balance_snapshot(&miner_principal)?;
+                    snapshot.credit(miner_reward_total)?;
 
                     debug!(
                         "Balance available for {} is {} STX",
                         &miner_reward.address,
-                        snapshot.get_available_balance();
+                        snapshot.get_available_balance()?;
                     );
-                    snapshot.save();
+                    snapshot.save()?;
 
                     Ok(())
                 })
@@ -5113,7 +5142,7 @@ impl StacksChainState {
             );
             cost
         } else {
-            ExecutionCost::zero()
+            ExecutionCost::ZERO
         };
 
         let mut clarity_tx = StacksChainState::chainstate_block_begin(
@@ -5199,11 +5228,26 @@ impl StacksChainState {
 
         // if we get here, then we need to reset the block-cost back to 0 since this begins the
         // epoch defined by this miner.
-        clarity_tx.reset_cost(ExecutionCost::zero());
+        clarity_tx.reset_cost(ExecutionCost::ZERO);
 
         // is this stacks block the first of a new epoch?
         let (applied_epoch_transition, mut tx_receipts) =
             StacksChainState::process_epoch_transition(&mut clarity_tx, burn_tip_height)?;
+
+        let slot = SortitionDB::get_block_snapshot(
+            conn,
+            &crate::types::chainstate::SortitionId(burn_tip.0),
+        )?
+        .ok_or_else(|| Error::InvalidStacksBlock("Missing subnet slot timestamp".into()))?;
+        clarity_tx
+            .connection()
+            .as_transaction(|tx| {
+                tx.with_clarity_db(|db| {
+                    db.setup_block_metadata(Some(slot.burn_header_timestamp))?;
+                    Ok(())
+                })
+            })
+            .map_err(Error::ClarityError)?;
 
         tx_receipts.extend(StacksChainState::process_register_asset_ops(
             &mut clarity_tx,
@@ -5426,8 +5470,8 @@ impl StacksChainState {
             &parent_chain_tip,
             parent_burn_hash,
             chain_tip_burn_header_height,
-            parent_consensus_hash,
-            parent_block_hash,
+            parent_consensus_hash.clone(),
+            parent_block_hash.clone(),
             microblocks,
             mainnet,
             None,
@@ -5567,7 +5611,7 @@ impl StacksChainState {
                 &mut clarity_tx,
                 miner_payouts_opt,
                 block.header.total_work.work as u32,
-                block.header.microblock_pubkey_hash,
+                block.header.microblock_pubkey_hash.clone(),
             ) {
                 Err(Error::InvalidStacksBlock(e)) => {
                     clarity_tx.rollback_block();
@@ -6143,7 +6187,7 @@ impl StacksChainState {
                 winning_block_txid,
                 &epoch_receipt.matured_rewards,
                 epoch_receipt.matured_rewards_info.as_ref(),
-                epoch_receipt.parent_burn_block_hash,
+                epoch_receipt.parent_burn_block_hash.clone(),
                 epoch_receipt.parent_burn_block_height,
                 epoch_receipt.parent_burn_block_timestamp,
                 &epoch_receipt.anchored_block_cost,
@@ -6446,6 +6490,18 @@ impl StacksChainState {
         StacksChainState::process_transaction_precheck(&chainstate_config, &tx)
             .map_err(|e| MemPoolRejection::FailedToValidate(e))?;
 
+        stacks_transactions::check_post_conditions_supported_in_epoch(
+            &tx.post_conditions,
+            &tx.post_condition_mode,
+            clarity_connection.get_epoch(),
+        )
+        .map_err(|error| {
+            MemPoolRejection::FailedToValidate(Error::InvalidStacksTransaction(
+                error.to_string(),
+                false,
+            ))
+        })?;
+
         // 3: it must pay a tx fee
         let fee = tx.get_tx_fee();
 
@@ -6505,22 +6561,31 @@ impl StacksChainState {
             return Err(MemPoolRejection::BadAddressVersionByte);
         }
 
-        let (block_height, v1_unlock_height, v2_unlock_height) = clarity_connection
-            .with_clarity_db_readonly(|ref mut db| {
+        let (block_height, v1_unlock_height, v2_unlock_height, v3_unlock_height, v4_unlock_height) =
+            clarity_connection.with_clarity_db_readonly(|ref mut db| {
                 (
-                    db.get_current_burnchain_block_height() as u64,
+                    db.get_current_burnchain_block_height()
+                        .expect("stored burn height") as u64,
                     db.get_v1_unlock_height(),
-                    db.get_v2_unlock_height(),
+                    db.get_v2_unlock_height().expect("stored unlock height"),
+                    db.get_v3_unlock_height().expect("stored unlock height"),
+                    db.get_v4_unlock_height().expect("stored unlock height"),
                 )
             });
 
         // 5: the paying account must have enough funds
-        if !payer.stx_balance.can_transfer_at_burn_block(
-            fee as u128,
-            block_height,
-            v1_unlock_height,
-            v2_unlock_height,
-        ) {
+        if !payer
+            .stx_balance
+            .can_transfer_at_burn_block(
+                fee as u128,
+                block_height,
+                v1_unlock_height,
+                v2_unlock_height,
+                v3_unlock_height,
+                v4_unlock_height,
+            )
+            .expect("valid stored STX balance")
+        {
             match &tx.payload {
                 TransactionPayload::TokenTransfer(..) => {
                     // pass: we'll return a total_spent failure below.
@@ -6547,30 +6612,47 @@ impl StacksChainState {
 
                 // does the owner have the funds for the token transfer?
                 let total_spent = (*amount as u128) + if origin == payer { fee as u128 } else { 0 };
-                if !origin.stx_balance.can_transfer_at_burn_block(
-                    total_spent,
-                    block_height,
-                    v1_unlock_height,
-                    v2_unlock_height,
-                ) {
+                if !origin
+                    .stx_balance
+                    .can_transfer_at_burn_block(
+                        total_spent,
+                        block_height,
+                        v1_unlock_height,
+                        v2_unlock_height,
+                        v3_unlock_height,
+                        v4_unlock_height,
+                    )
+                    .expect("valid stored STX balance")
+                {
                     return Err(MemPoolRejection::NotEnoughFunds(
                         total_spent,
-                        origin.stx_balance.get_available_balance_at_burn_block(
-                            block_height,
-                            v1_unlock_height,
-                            v2_unlock_height,
-                        ),
+                        origin
+                            .stx_balance
+                            .get_available_balance_at_burn_block(
+                                block_height,
+                                v1_unlock_height,
+                                v2_unlock_height,
+                                v3_unlock_height,
+                                v4_unlock_height,
+                            )
+                            .expect("valid stored STX balance"),
                     ));
                 }
 
                 // if the payer for the tx is different from owner, check if they can afford fee
                 if origin != payer {
-                    if !payer.stx_balance.can_transfer_at_burn_block(
-                        fee as u128,
-                        block_height,
-                        v1_unlock_height,
-                        v2_unlock_height,
-                    ) {
+                    if !payer
+                        .stx_balance
+                        .can_transfer_at_burn_block(
+                            fee as u128,
+                            block_height,
+                            v1_unlock_height,
+                            v2_unlock_height,
+                            v3_unlock_height,
+                            v4_unlock_height,
+                        )
+                        .expect("valid stored STX balance")
+                    {
                         return Err(MemPoolRejection::NotEnoughFunds(
                             fee as u128,
                             payer.stx_balance.amount_unlocked(),
@@ -6587,7 +6669,7 @@ impl StacksChainState {
                 // version byte matches?
                 if !StacksChainState::is_valid_address_version(
                     chainstate_config.mainnet,
-                    address.version,
+                    address.version(),
                 ) {
                     return Err(MemPoolRejection::BadAddressVersionByte);
                 }
@@ -6600,20 +6682,35 @@ impl StacksChainState {
                         .get_public_function_type(&contract_identifier, &function_name, &epoch)
                         .map_err(|_e| MemPoolRejection::NoSuchContract)?
                         .ok_or_else(|| MemPoolRejection::NoSuchPublicFunction)?;
+                    let clarity_version = db
+                        .get_clarity_version(&contract_identifier)
+                        .map_err(|_e| MemPoolRejection::NoSuchContract)?;
                     function_type
                         .check_args_by_allowing_trait_cast(
                             db,
                             function_args,
-                            SUBNETS_STACKS_EPOCH,
-                            SUBNETS_CLARITY_VERSION,
+                            epoch,
+                            clarity_version,
                         )
                         .map_err(|e| MemPoolRejection::BadFunctionArgument(e))
                 })?;
             }
             TransactionPayload::SmartContract(
                 TransactionSmartContract { name, code_body: _ },
-                _version_opt,
+                version_opt,
             ) => {
+                if let Some(version) = version_opt {
+                    stacks_transactions::check_versioned_deploy_supported_in_epoch(
+                        *version,
+                        clarity_connection.get_epoch(),
+                    )
+                    .map_err(|reason| {
+                        MemPoolRejection::FailedToValidate(Error::InvalidStacksTransaction(
+                            reason.to_string(),
+                            false,
+                        ))
+                    })?;
+                }
                 let contract_identifier =
                     QualifiedContractIdentifier::new(tx.origin_address().into(), name.clone());
 
@@ -6957,7 +7054,10 @@ pub mod test {
                 all_txs[3 * i + 2].clone(),
             ];
 
-            let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+            let txid_vecs = txs
+                .iter()
+                .map(|tx| tx.txid().as_bytes().to_vec())
+                .collect::<Vec<_>>();
 
             let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
             let tx_merkle_root = merkle_tree.root();
@@ -8601,7 +8701,7 @@ pub mod test {
                         .txs
                         .iter()
                         .map(|tx| tx.txid().as_bytes().to_vec())
-                        .collect();
+                        .collect::<Vec<_>>();
 
                     let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
 
@@ -10424,7 +10524,7 @@ pub mod test {
 
         for i in 0..32 {
             test_debug!("Making block {}", i);
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let block = make_empty_coinbase_block(&privk);
 
             blocks.push(block);
@@ -10643,7 +10743,7 @@ pub mod test {
             21314,
         );
 
-        let privk = StacksPrivateKey::new();
+        let privk = StacksPrivateKey::random();
         let addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -10738,7 +10838,7 @@ pub mod test {
                     let coinbase_tx =
                         make_coinbase_with_nonce(miner, tenure_id as usize, tenure_id.into());
 
-                    let microblock_privkey = StacksPrivateKey::new();
+                    let microblock_privkey = StacksPrivateKey::random();
                     let microblock_pubkeyhash = Hash160::from_node_public_key(
                         &StacksPublicKey::from_private(&microblock_privkey),
                     );
@@ -11426,7 +11526,7 @@ pub mod test {
             instantiate_chainstate(false, 0x80000000, "test_process_deposit_ft_ops");
 
         let boot_code_address = boot_code_addr(false);
-        let boot_code_auth = boot_code_tx_auth(boot_code_address);
+        let boot_code_auth = boot_code_tx_auth(boot_code_address.clone());
         let boot_code_account = boot_code_acc(boot_code_address, 0);
 
         let mut conn = chainstate.block_begin(
@@ -11530,12 +11630,12 @@ pub mod test {
                 burn_header_hash: BurnchainHeaderHash([0; 32]),
                 l1_contract_id: QualifiedContractIdentifier::local("l1-contract").unwrap(),
                 subnet_contract_id: QualifiedContractIdentifier::new(
-                    StandardPrincipalData::from(addr_publisher),
-                    ContractName::from("subnet-deposit-contract"),
+                    StandardPrincipalData::from(addr_publisher.clone()),
+                    ContractName::try_from("subnet-deposit-contract").expect("valid test name"),
                 ),
                 name: "ft-token".to_string(),
                 amount: 2,
-                sender: PrincipalData::from(addr_publisher),
+                sender: PrincipalData::from(addr_publisher.clone()),
             },
             // this op tries to call a function in an unregistered contract
             DepositFtOp {
@@ -11543,8 +11643,8 @@ pub mod test {
                 burn_header_hash: BurnchainHeaderHash([0; 32]),
                 l1_contract_id: QualifiedContractIdentifier::local("l1-contract").unwrap(),
                 subnet_contract_id: QualifiedContractIdentifier::new(
-                    StandardPrincipalData::from(addr_publisher),
-                    ContractName::from("subnet-deposit-contract-DNE"),
+                    StandardPrincipalData::from(addr_publisher.clone()),
+                    ContractName::try_from("subnet-deposit-contract-DNE").expect("valid test name"),
                 ),
                 name: "ft-token".to_string(),
                 amount: 2,
@@ -11627,8 +11727,8 @@ pub mod test {
                 burn_header_hash: BurnchainHeaderHash([0; 32]),
                 l1_contract_id: QualifiedContractIdentifier::local("l1-contract").unwrap(),
                 subnet_contract_id: QualifiedContractIdentifier::new(
-                    StandardPrincipalData::from(addr_publisher),
-                    ContractName::from("subnet-deposit-contract"),
+                    StandardPrincipalData::from(addr_publisher.clone()),
+                    ContractName::try_from("subnet-deposit-contract").expect("valid test name"),
                 ),
                 id: 2,
                 sender: PrincipalData::from(addr_publisher),
@@ -11661,7 +11761,7 @@ pub mod test {
             &BlockHeaderHash([1u8; 32]),
         );
 
-        let account = StacksChainState::get_account(&mut conn, &addr_publisher.into());
+        let account = StacksChainState::get_account(&mut conn, &addr_publisher.clone().into());
         let orig_balance = account.stx_balance.amount_unlocked();
 
         // create deposit stx ops
@@ -11671,7 +11771,7 @@ pub mod test {
                 txid: Txid([1; 32]),
                 burn_header_hash: BurnchainHeaderHash([0; 32]),
                 amount: 2,
-                sender: PrincipalData::from(addr_publisher),
+                sender: PrincipalData::from(addr_publisher.clone()),
             },
         ];
 
@@ -11716,7 +11816,7 @@ pub mod test {
         )
         .unwrap();
 
-        let recipient_privk = StacksPrivateKey::new();
+        let recipient_privk = StacksPrivateKey::random();
         let recipient_addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -11953,7 +12053,7 @@ pub mod test {
         peer.sortdb.replace(sortdb);
 
         assert_eq!(
-            account.stx_balance.get_total_balance(),
+            account.stx_balance.get_total_balance().unwrap(),
             1000000000 + (1000 + 2000 + 3000 + 4000 + 5000 + 6000 + 7000 + 8000 + 9000)
         );
     }

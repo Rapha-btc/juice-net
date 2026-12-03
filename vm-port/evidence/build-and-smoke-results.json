@@ -1,0 +1,55 @@
+[
+  {
+    "step": "default-build",
+    "command": [
+      "cargo",
+      "build",
+      "--release",
+      "--workspace"
+    ],
+    "exit_code": 0,
+    "log": "/tmp/juice-net-verified-default-build.log"
+  },
+  {
+    "step": "sequencer-build",
+    "command": [
+      "cargo",
+      "build",
+      "--release",
+      "--workspace",
+      "--features",
+      "subnet-node/juice-local-sequencer"
+    ],
+    "exit_code": 0,
+    "log": "/tmp/juice-net-verified-sequencer-build.log"
+  },
+  {
+    "step": "node-tests",
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "subnet-node",
+      "--features",
+      "juice-local-sequencer",
+      "--",
+      "burnchains::tests::",
+      "response_tests::",
+      "local_sequencer::tests::",
+      "operations::test::",
+      "tests::forking::",
+      "--test-threads=4"
+    ],
+    "exit_code": 0,
+    "log": "/tmp/juice-net-verified-node-tests.log"
+  },
+  {
+    "step": "smoke",
+    "command": [
+      "python3",
+      "vm-port/mockstack-smoke.py"
+    ],
+    "exit_code": 0,
+    "log": "/tmp/juice-net-verified-smoke.log"
+  }
+]

@@ -79,6 +79,7 @@ pub struct MockBlockDownloader {
 lazy_static! {
     static ref MOCK_EVENTS_STREAM: Arc<MockChannel> = Arc::new(MockChannel {
         blocks: Arc::new(Mutex::new(vec![NewBlock {
+            block_time: None,
             block_height: 0,
             burn_block_time: 0,
             index_block_hash: StacksBlockId(make_mock_byte_string(0)),
@@ -233,18 +234,18 @@ impl MockController {
                     let contract_identifier = self.contract_identifier.clone();
                     let value = TupleData::from_data(vec![
                         (
-                            "event".into(),
+                            "event".try_into().expect("valid Clarity name"),
                             ClarityValue::string_ascii_from_bytes(
                                 "block-commit".as_bytes().to_vec(),
                             )
                             .unwrap(),
                         ),
                         (
-                            "block-commit".into(),
+                            "block-commit".try_into().expect("valid Clarity name"),
                             ClarityValue::buff_from(next_commit.0.to_vec()).unwrap(),
                         ),
                         (
-                            "withdrawal-root".into(),
+                            "withdrawal-root".try_into().expect("valid Clarity name"),
                             ClarityValue::buff_from(next_withdrawal_root.as_bytes().to_vec())
                                 .unwrap(),
                         ),
@@ -293,6 +294,7 @@ impl MockController {
             events.extend(crate::local_sequencer::take_deposits());
         }
         let new_block = NewBlock {
+            block_time: None,
             block_height,
             burn_block_time: if crate::local_sequencer::enabled() {
                 stacks::util::get_epoch_time_secs()

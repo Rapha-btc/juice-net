@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use std::{fs, io};
 
-use rusqlite::{OpenFlags, Row, ToSql, Transaction, NO_PARAMS};
+use rusqlite::{OpenFlags, Row, ToSql, Transaction};
 use stacks::burnchains::events::NewBlock;
 use stacks::chainstate::stacks::index::ClarityMarfTrieId;
 use stacks::vm::types::QualifiedContractIdentifier;
@@ -72,7 +72,7 @@ pub fn get_last_canonical_chain_tip(
 ) -> Result<Option<BurnchainHeaderHash>, BurnchainError> {
     let initial = connection.query_row_and_then(
         "SELECT burn_header_hash FROM burnchain_cursor WHERE id = 0;",
-        NO_PARAMS,
+        &[] as &[&dyn rusqlite::ToSql],
         |row| BurnchainHeaderHash::from_column(row, "burn_header_hash"),
     );
 
@@ -144,7 +144,7 @@ fn get_canonical_chain_tip(
     query_row::<BurnBlockIndexRow, _>(
         connection,
         "SELECT * FROM block_index ORDER BY height DESC, header_hash ASC LIMIT 1",
-        NO_PARAMS,
+        &[] as &[&dyn rusqlite::ToSql],
     )
     .map_err(|e| BurnchainError::DBError(e))
 }
@@ -410,7 +410,7 @@ fn connect_db_and_maybe_instantiate(
     if create_flag {
         for create_command in DB_BURNCHAIN_SCHEMAS {
             connection
-                .execute(create_command, NO_PARAMS)
+                .execute(create_command, [])
                 .map_err(|e| BurnchainError::DBError(db_error::SqliteError(e)))?;
         }
     }
@@ -582,7 +582,7 @@ impl BurnchainIndexer for DBBurnchainIndexer {
 
         // If there was no previous canonical tip, then we don't have a fork.
         let result = match last_canonical_tip {
-            Some(last_canonical_tip) => {
+            Some(ref last_canonical_tip) => {
                 let still_canonical = is_canonical(&sql_tx, &last_canonical_tip)?;
                 if still_canonical {
                     // No re-org, so return highest height.

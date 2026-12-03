@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::ASTRules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -23,21 +24,18 @@ use crate::types::chainstate::BlockHeaderHash;
 use crate::types::chainstate::StacksBlockId;
 use crate::types::StacksEpochId;
 use crate::util_lib::boot::boot_code_id;
-use clarity::vm::ast::ASTRules;
 use clarity::vm::clarity::TransactionConnection;
-use clarity::vm::contexts::Environment;
 use clarity::vm::contexts::{AssetMap, AssetMapEntry, GlobalContext, OwnedEnvironment};
 use clarity::vm::contracts::Contract;
 use clarity::vm::costs::cost_functions::ClarityCostFunction;
 use clarity::vm::costs::{ClarityCostFunctionReference, ExecutionCost, LimitedCostTracker};
 use clarity::vm::database::ClarityDatabase;
-use clarity::vm::errors::{CheckErrors, Error, RuntimeErrorType};
+use clarity::vm::errors::{RuntimeError, StaticCheckErrorKind, VmExecutionError as Error};
 use clarity::vm::events::StacksTransactionEvent;
 use clarity::vm::functions::NativeFunctions;
 use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::test_util::{
-    execute, execute_on_network, symbols_from_values, TEST_BURN_STATE_DB, TEST_BURN_STATE_DB_21,
-    TEST_HEADER_DB,
+    execute, execute_on_network, TEST_BURN_STATE_DB, TEST_BURN_STATE_DB_21, TEST_HEADER_DB,
 };
 use clarity::vm::types::{
     AssetIdentifier, OptionalData, PrincipalData, QualifiedContractIdentifier, ResponseData, Value,
@@ -169,6 +167,7 @@ pub fn get_simple_test(function: &NativeFunctions) -> &'static str {
         ToConsensusBuff => "(to-consensus-buff? u1)",
         FromConsensusBuff => "(from-consensus-buff? bool 0x03)",
         ReplaceAt => "(replace-at? list-bar u0 5)",
+        _ => panic!("Legacy cost fixture only covers Clarity 1/2"),
     }
 }
 
@@ -177,7 +176,7 @@ fn execute_transaction(
     issuer: PrincipalData,
     contract_identifier: &QualifiedContractIdentifier,
     tx: &str,
-    args: &[SymbolicExpression],
+    args: Vec<Value>,
 ) -> Result<(Value, AssetMap, Vec<StacksTransactionEvent>), Error> {
     env.execute_transaction(issuer, None, contract_identifier.clone(), tx, args)
 }
@@ -237,11 +236,14 @@ fn exec_cost(contract: &str, use_mainnet: bool, epoch: StacksEpochId) -> Executi
         Value::Principal(PrincipalData::Standard(ref data)) => data.clone(),
         _ => panic!(),
     };
-    let contract_id = QualifiedContractIdentifier::new(p1_principal.clone(), "self".into());
+    let contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "self".try_into().expect("valid test name"),
+    );
 
     with_owned_env(epoch, use_mainnet, |mut owned_env| {
         owned_env
-            .initialize_contract(contract_id.clone(), contract, None, ASTRules::PrecheckSize)
+            .initialize_contract(contract_id.clone(), contract, None)
             .unwrap();
 
         let cost_before = owned_env.get_cost_total();
@@ -252,7 +254,7 @@ fn exec_cost(contract: &str, use_mainnet: bool, epoch: StacksEpochId) -> Executi
             p1_principal.clone().into(),
             &contract_id,
             "execute",
-            &[],
+            vec![],
         )
         .unwrap();
 
@@ -865,39 +867,28 @@ fn test_tracked_costs(
         _ => panic!(),
     };
 
-    let self_contract_id = QualifiedContractIdentifier::new(p1_principal.clone(), "self".into());
-    let other_contract_id =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "contract-other".into());
-    let trait_contract_id =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "contract-trait".into());
+    let self_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "self".try_into().expect("valid test name"),
+    );
+    let other_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "contract-other".try_into().expect("valid test name"),
+    );
+    let trait_contract_id = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "contract-trait".try_into().expect("valid test name"),
+    );
 
     with_owned_env(epoch, use_mainnet, |mut owned_env| {
         owned_env
-            .initialize_versioned_contract(
-                trait_contract_id.clone(),
-                version,
-                contract_trait,
-                None,
-                ASTRules::PrecheckSize,
-            )
+            .initialize_versioned_contract(trait_contract_id.clone(), version, contract_trait, None)
             .unwrap();
         owned_env
-            .initialize_versioned_contract(
-                other_contract_id.clone(),
-                version,
-                contract_other,
-                None,
-                ASTRules::PrecheckSize,
-            )
+            .initialize_versioned_contract(other_contract_id.clone(), version, contract_other, None)
             .unwrap();
         owned_env
-            .initialize_versioned_contract(
-                self_contract_id.clone(),
-                version,
-                &contract_self,
-                None,
-                ASTRules::PrecheckSize,
-            )
+            .initialize_versioned_contract(self_contract_id.clone(), version, &contract_self, None)
             .unwrap();
 
         let target_contract = Value::from(PrincipalData::Contract(other_contract_id.clone()));
@@ -908,7 +899,7 @@ fn test_tracked_costs(
             p2_principal.clone(),
             &self_contract_id,
             "execute",
-            &symbols_from_values(vec![target_contract]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![target_contract]),
         )
         .unwrap();
 
@@ -929,7 +920,7 @@ fn epoch_20_test_all(use_mainnet: bool) {
 
     for f in NativeFunctions::ALL.iter() {
         // Note: The 2.05 test assumes Clarity1.
-        if f.get_version() == ClarityVersion::Clarity1 {
+        if f.get_min_version() == ClarityVersion::Clarity1 {
             let test = get_simple_test(f);
             let cost = test_tracked_costs(
                 test,
@@ -964,7 +955,7 @@ fn epoch_205_test_all(use_mainnet: bool) {
 
     for f in NativeFunctions::ALL.iter() {
         // Note: The 2.05 test assumes Clarity1.
-        if f.get_version() == ClarityVersion::Clarity1 {
+        if f.get_min_version() == ClarityVersion::Clarity1 {
             let test = get_simple_test(f);
             let cost = test_tracked_costs(
                 test,
@@ -998,6 +989,9 @@ fn epoch_21_test_all(use_mainnet: bool) {
     );
 
     for f in NativeFunctions::ALL.iter() {
+        if f.get_min_version() > ClarityVersion::Clarity2 {
+            continue;
+        }
         // Note: Include Clarity2 functions for Epoch21.
         let test = get_simple_test(f);
         let cost = test_tracked_costs(
@@ -1020,7 +1014,10 @@ fn epoch_21_test_all_testnet() {
     epoch_21_test_all(false)
 }
 
-fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: ClarityVersion) {
+fn test_cost_proposals_do_not_override_native_costs(
+    use_mainnet: bool,
+    clarity_version: ClarityVersion,
+) {
     let marf_kv = MarfedKV::temporary();
     let chain_id = test_only_mainnet_to_chain_id(use_mainnet);
     let mut clarity_instance = ClarityInstance::new(use_mainnet, chain_id, marf_kv);
@@ -1053,10 +1050,18 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
         _ => panic!(),
     };
 
-    let cost_definer =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "cost-definer".into());
-    let intercepted = QualifiedContractIdentifier::new(p1_principal.clone(), "intercepted".into());
-    let caller = QualifiedContractIdentifier::new(p1_principal.clone(), "caller".into());
+    let cost_definer = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "cost-definer".try_into().expect("valid test name"),
+    );
+    let intercepted = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "intercepted".try_into().expect("valid test name"),
+    );
+    let caller = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "caller".try_into().expect("valid test name"),
+    );
 
     let mut marf_kv = {
         let mut clarity_inst = ClarityInstance::new(use_mainnet, chain_id, marf_kv);
@@ -1133,7 +1138,7 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
             p2_principal.clone(),
             &caller,
             "execute",
-            &symbols_from_values(vec![Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(5)]),
         )
         .unwrap();
 
@@ -1156,7 +1161,7 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
             p2_principal.clone(),
             &caller,
             "execute",
-            &symbols_from_values(vec![Value::UInt(10)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(10)]),
         )
         .unwrap();
 
@@ -1198,7 +1203,7 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
             &StacksEpochId::latest(),
         )
         .unwrap();
-        db.commit();
+        db.commit().unwrap();
         store.test_commit();
     }
 
@@ -1216,7 +1221,7 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
             p2_principal.clone(),
             &caller,
             "execute",
-            &symbols_from_values(vec![Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(5)]),
         )
         .unwrap();
 
@@ -1239,7 +1244,7 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
             p2_principal.clone(),
             &caller,
             "execute",
-            &symbols_from_values(vec![Value::UInt(10)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(10)]),
         )
         .unwrap();
 
@@ -1248,23 +1253,23 @@ fn test_cost_contract_short_circuits(use_mainnet: bool, clarity_version: Clarity
         tracker.get_total()
     };
 
-    assert!(without_interposing_5.exceeds(&with_interposing_5));
-    assert!(without_interposing_10.exceeds(&with_interposing_10));
-
-    assert_eq!(with_interposing_5, with_interposing_10);
-    assert!(without_interposing_5 != without_interposing_10);
+    // The released VM uses native, versioned costs and no longer consults cost-voting
+    // proposals. A stored legacy proposal must not change the charged execution cost.
+    assert_eq!(without_interposing_5, with_interposing_5);
+    assert_eq!(without_interposing_10, with_interposing_10);
+    assert_ne!(with_interposing_5, with_interposing_10);
 }
 
 #[test]
-fn test_cost_contract_short_circuits_mainnet() {
-    test_cost_contract_short_circuits(true, ClarityVersion::Clarity1);
-    test_cost_contract_short_circuits(true, ClarityVersion::Clarity2);
+fn test_cost_proposals_do_not_override_native_costs_mainnet() {
+    test_cost_proposals_do_not_override_native_costs(true, ClarityVersion::Clarity1);
+    test_cost_proposals_do_not_override_native_costs(true, ClarityVersion::Clarity2);
 }
 
 #[test]
-fn test_cost_contract_short_circuits_testnet() {
-    test_cost_contract_short_circuits(false, ClarityVersion::Clarity1);
-    test_cost_contract_short_circuits(false, ClarityVersion::Clarity2);
+fn test_cost_proposals_do_not_override_native_costs_testnet() {
+    test_cost_proposals_do_not_override_native_costs(false, ClarityVersion::Clarity1);
+    test_cost_proposals_do_not_override_native_costs(false, ClarityVersion::Clarity2);
 }
 
 fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersion) {
@@ -1300,14 +1305,26 @@ fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersi
         _ => panic!(),
     };
 
-    let cost_definer =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "cost-definer".into());
-    let bad_cost_definer =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "bad-cost-definer".into());
-    let bad_cost_args_definer =
-        QualifiedContractIdentifier::new(p1_principal.clone(), "bad-cost-args-definer".into());
-    let intercepted = QualifiedContractIdentifier::new(p1_principal.clone(), "intercepted".into());
-    let caller = QualifiedContractIdentifier::new(p1_principal.clone(), "caller".into());
+    let cost_definer = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "cost-definer".try_into().expect("valid test name"),
+    );
+    let bad_cost_definer = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "bad-cost-definer".try_into().expect("valid test name"),
+    );
+    let bad_cost_args_definer = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "bad-cost-args-definer".try_into().expect("valid test name"),
+    );
+    let intercepted = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "intercepted".try_into().expect("valid test name"),
+    );
+    let caller = QualifiedContractIdentifier::new(
+        p1_principal.clone(),
+        "caller".try_into().expect("valid test name"),
+    );
 
     let mut marf_kv = {
         let mut clarity_inst = ClarityInstance::new(use_mainnet, chain_id, marf_kv);
@@ -1514,7 +1531,7 @@ fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersi
             )
             .unwrap();
         }
-        db.commit();
+        db.commit().unwrap();
         store.test_commit();
     }
 
@@ -1531,27 +1548,17 @@ fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersi
             p2_principal.clone(),
             &caller,
             "execute-2",
-            &symbols_from_values(vec![Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(5)]),
         )
         .unwrap();
 
         let (_db, tracker) = owned_env.destruct().unwrap();
 
-        assert!(
-            tracker.contract_call_circuits().is_empty(),
-            "No contract call circuits should have been processed"
-        );
-        for (target, referenced_function) in tracker.cost_function_references().into_iter() {
-            assert_eq!(
-                &referenced_function.contract_id,
-                &boot_code_id("costs", false),
-                "All cost functions should still point to the boot costs"
-            );
-            assert_eq!(
-                &referenced_function.function_name,
-                target.get_name_str(),
-                "All cost functions should still point to the boot costs"
-            );
+        for (_, evaluator) in tracker.cost_function_references() {
+            assert!(matches!(
+                evaluator,
+                clarity::vm::costs::ClarityCostFunctionEvaluator::Default(..)
+            ));
         }
         store.test_commit();
 
@@ -1613,7 +1620,7 @@ fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersi
             )
             .unwrap();
         }
-        db.commit();
+        db.commit().unwrap();
 
         store.test_commit();
     }
@@ -1631,46 +1638,19 @@ fn test_cost_voting_integration(use_mainnet: bool, clarity_version: ClarityVersi
             p2_principal.clone(),
             &caller,
             "execute-2",
-            &symbols_from_values(vec![Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(5)]),
         )
         .unwrap();
 
         let (_db, tracker) = owned_env.destruct().unwrap();
 
-        // cost of `le` should be less now, because the proposal made it free
-        assert!(le_cost_without_interception.exceeds(&tracker.get_total()));
-
-        let circuits = tracker.contract_call_circuits();
-        assert_eq!(circuits.len(), 2);
-
-        let circuit1 = circuits.get(&(intercepted.clone(), "intercepted-function".into()));
-        let circuit2 = circuits.get(&(intercepted.clone(), "intercepted-function2".into()));
-
-        assert!(circuit1.is_some());
-        assert!(circuit2.is_some());
-
-        assert_eq!(circuit1.unwrap().contract_id, cost_definer);
-        assert_eq!(circuit1.unwrap().function_name, "cost-definition");
-
-        assert_eq!(circuit2.unwrap().contract_id, cost_definer);
-        assert_eq!(circuit2.unwrap().function_name, "cost-definition-multi-arg");
-
-        for (target, referenced_function) in tracker.cost_function_references().into_iter() {
-            if target == &ClarityCostFunction::Le {
-                assert_eq!(&referenced_function.contract_id, &cost_definer);
-                assert_eq!(&referenced_function.function_name, "cost-definition-le");
-            } else {
-                assert_eq!(
-                    &referenced_function.contract_id,
-                    &boot_code_id("costs", false),
-                    "Cost function should still point to the boot costs"
-                );
-                assert_eq!(
-                    &referenced_function.function_name,
-                    target.get_name_str(),
-                    "Cost function should still point to the boot costs"
-                );
-            }
+        // stacks-core 4.1 removed cost-voting overrides. The proposal cannot replace native costs.
+        assert_eq!(le_cost_without_interception, tracker.get_total());
+        for (_, evaluator) in tracker.cost_function_references() {
+            assert!(matches!(
+                evaluator,
+                clarity::vm::costs::ClarityCostFunctionEvaluator::Default(..)
+            ));
         }
         store.test_commit();
     };

@@ -1,0 +1,7 @@
+clarity v0.0.1 (https://github.com/stacks-network/stacks-core.git?rev=982320e04d8b53b7f69cc5ba963ea3fc0d25cd1f#982320e0)
+├── soar-db v0.1.0 (/home/raphastacks/projects/juice-net/soar-db)
+├── stacks-subnets v0.4.0 (/home/raphastacks/projects/juice-net)
+│   └── subnet-node v0.4.0 (/home/raphastacks/projects/juice-net/testnet/stacks-node)
+└── subnet-node v0.4.0 (/home/raphastacks/projects/juice-net/testnet/stacks-node)
+[dev-dependencies]
+└── stacks-subnets v0.4.0 (/home/raphastacks/projects/juice-net) (*)

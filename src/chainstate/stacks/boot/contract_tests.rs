@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::{ASTRules, InterpreterResult};
 use std::collections::{HashMap, VecDeque};
 use std::convert::TryFrom;
 use std::convert::TryInto;
@@ -16,20 +17,18 @@ use crate::core::{
     FIRST_BURNCHAIN_CONSENSUS_HASH, FIRST_STACKS_BLOCK_HASH, SUBNETS_STACKS_EPOCH,
 };
 use crate::util_lib::db::{DBConn, FromRow};
-use clarity::vm::analysis::arithmetic_checker::ArithmeticOnlyChecker;
 use clarity::vm::analysis::mem_type_check;
-use clarity::vm::ast::ASTRules;
 use clarity::vm::contexts::OwnedEnvironment;
 use clarity::vm::contracts::Contract;
 use clarity::vm::costs::CostOverflowingMath;
 use clarity::vm::database::*;
 use clarity::vm::errors::{
-    CheckErrors, Error, IncomparableError, InterpreterError, InterpreterResult as Result,
-    RuntimeErrorType,
+    IncomparableError, RuntimeError, StaticCheckErrorKind, VmExecutionError as Error,
+    VmInternalError as InterpreterError,
 };
 use clarity::vm::eval;
 use clarity::vm::representations::SymbolicExpression;
-use clarity::vm::test_util::{execute, symbols_from_values, TEST_BURN_STATE_DB, TEST_HEADER_DB};
+use clarity::vm::test_util::{execute, TEST_BURN_STATE_DB, TEST_HEADER_DB};
 use clarity::vm::types::Value::Response;
 use clarity::vm::types::{
     OptionalData, PrincipalData, QualifiedContractIdentifier, ResponseData, StandardPrincipalData,
@@ -67,14 +66,14 @@ lazy_static! {
     static ref COST_VOTING_CONTRACT_TESTNET: QualifiedContractIdentifier =
         boot_code_id("cost-voting", false);
     static ref USER_KEYS: Vec<StacksPrivateKey> =
-        (0..50).map(|_| StacksPrivateKey::new()).collect();
+        (0..50).map(|_| StacksPrivateKey::random()).collect();
     static ref POX_ADDRS: Vec<Value> = (0..50u64)
         .map(|ix| execute(&format!(
             "{{ version: 0x00, hashbytes: 0x000000000000000000000000{} }}",
             &to_hex(&ix.to_le_bytes())
         )))
         .collect();
-    static ref MINER_KEY: StacksPrivateKey = StacksPrivateKey::new();
+    static ref MINER_KEY: StacksPrivateKey = StacksPrivateKey::random();
     static ref MINER_ADDR: StacksAddress = StacksAddress::from_public_keys(
         C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
         &AddressHashMode::SerializeP2PKH,
@@ -201,23 +200,23 @@ fn test_sim_hash_to_height(in_bytes: &[u8; 32]) -> Option<u64> {
     }
 }
 
-fn check_arithmetic_only(contract: &str) {
+fn check_legacy_cost_contract_types(contract: &str) {
     let analysis = mem_type_check(contract, ClarityVersion::Clarity2, StacksEpochId::latest())
         .unwrap()
         .1;
-    ArithmeticOnlyChecker::run(&analysis).expect("Should pass arithmetic checks");
+    assert!(!analysis.read_only_function_types.is_empty());
 }
 
 #[test]
-fn cost_contract_is_arithmetic_only() {
+fn legacy_cost_contract_type_checks() {
     use crate::chainstate::stacks::boot::BOOT_CODE_COSTS;
-    check_arithmetic_only(BOOT_CODE_COSTS);
+    check_legacy_cost_contract_types(BOOT_CODE_COSTS);
 }
 
 #[test]
-fn cost_2_contract_is_arithmetic_only() {
+fn legacy_cost_2_contract_type_checks() {
     use crate::chainstate::stacks::boot::BOOT_CODE_COSTS_2;
-    check_arithmetic_only(BOOT_CODE_COSTS_2);
+    check_legacy_cost_contract_types(BOOT_CODE_COSTS_2);
 }
 
 impl HeadersDB for TestSimHeadersDB {
@@ -233,13 +232,19 @@ impl HeadersDB for TestSimHeadersDB {
         }
     }
 
-    fn get_vrf_seed_for_block(&self, _bhh: &StacksBlockId) -> Option<VRFSeed> {
+    fn get_vrf_seed_for_block(
+        &self,
+        _bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<VRFSeed> {
         None
     }
 
     fn get_stacks_block_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<BlockHeaderHash> {
         if *id_bhh == *FIRST_INDEX_BLOCK_HASH {
             Some(FIRST_STACKS_BLOCK_HASH)
@@ -249,7 +254,11 @@ impl HeadersDB for TestSimHeadersDB {
         }
     }
 
-    fn get_burn_block_time_for_block(&self, id_bhh: &StacksBlockId) -> Option<u64> {
+    fn get_burn_block_time_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: Option<&StacksEpochId>,
+    ) -> Option<u64> {
         if *id_bhh == *FIRST_INDEX_BLOCK_HASH {
             Some(BITCOIN_REGTEST_FIRST_BLOCK_TIMESTAMP as u64)
         } else {
@@ -277,33 +286,55 @@ impl HeadersDB for TestSimHeadersDB {
             }
         }
     }
-    fn get_miner_address(&self, _id_bhh: &StacksBlockId) -> Option<StacksAddress> {
+    fn get_miner_address(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<StacksAddress> {
         Some(MINER_ADDR.clone())
     }
 
     fn get_consensus_hash_for_block(
         &self,
         _: &stacks_common::types::chainstate::StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> std::option::Option<stacks_common::types::chainstate::ConsensusHash> {
         todo!()
     }
     fn get_burnchain_tokens_spent_for_block(
         &self,
         _: &stacks_common::types::chainstate::StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> std::option::Option<u128> {
         todo!()
     }
     fn get_burnchain_tokens_spent_for_winning_block(
         &self,
         _: &stacks_common::types::chainstate::StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> std::option::Option<u128> {
         todo!()
     }
     fn get_tokens_earned_for_block(
         &self,
         _: &stacks_common::types::chainstate::StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> std::option::Option<u128> {
         todo!()
+    }
+    fn get_stacks_block_time_for_block(&self, id: &StacksBlockId) -> Option<u64> {
+        self.get_burn_block_time_for_block(id, None)
+    }
+    fn get_stacks_height_for_tenure_height(
+        &self,
+        _tip: &StacksBlockId,
+        height: u32,
+    ) -> Option<u32> {
+        Some(height)
     }
 }
 
@@ -317,7 +348,6 @@ fn test_vote_withdrawal() {
             ClarityVersion::Clarity1,
             &BOOT_CODE_COST_VOTING,
             None,
-            ASTRules::PrecheckSize,
         )
         .unwrap();
 
@@ -328,7 +358,7 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "submit-proposal",
-                &symbols_from_values(vec![
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
                     Value::Principal(
                         PrincipalData::parse_qualified_contract_principal(
                             "ST000000000000000000002AMW42H.function-name"
@@ -359,7 +389,10 @@ fn test_vote_withdrawal() {
             None,
             COST_VOTING_CONTRACT_TESTNET.clone(),
             "vote-proposal",
-            &symbols_from_values(vec![Value::UInt(0), Value::UInt(10)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![
+                Value::UInt(0),
+                Value::UInt(10),
+            ]),
         )
         .unwrap()
         .0;
@@ -371,7 +404,7 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "get-proposal-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -386,7 +419,7 @@ fn test_vote_withdrawal() {
             None,
             COST_VOTING_CONTRACT_TESTNET.clone(),
             "vote-proposal",
-            &symbols_from_values(vec![Value::UInt(0), Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0), Value::UInt(5)]),
         )
         .unwrap()
         .0;
@@ -398,7 +431,7 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "get-proposal-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -414,7 +447,7 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "get-principal-votes",
-                &symbols_from_values(vec![
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
                     Value::Principal(StandardPrincipalData::from(&USER_KEYS[0]).into()),
                     Value::UInt(0),
                 ])
@@ -433,7 +466,10 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "withdraw-votes",
-                &symbols_from_values(vec![Value::UInt(0), Value::UInt(20)]),
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
+                    Value::UInt(0),
+                    Value::UInt(20)
+                ]),
             )
             .unwrap()
             .0,
@@ -449,7 +485,7 @@ fn test_vote_withdrawal() {
             None,
             COST_VOTING_CONTRACT_TESTNET.clone(),
             "withdraw-votes",
-            &symbols_from_values(vec![Value::UInt(0), Value::UInt(5)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0), Value::UInt(5)]),
         )
         .unwrap();
 
@@ -460,7 +496,7 @@ fn test_vote_withdrawal() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "get-proposal-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -482,7 +518,10 @@ fn test_vote_withdrawal() {
             None,
             COST_VOTING_CONTRACT_TESTNET.clone(),
             "withdraw-votes",
-            &symbols_from_values(vec![Value::UInt(0), Value::UInt(10)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![
+                Value::UInt(0),
+                Value::UInt(10),
+            ]),
         )
         .unwrap();
     });
@@ -511,7 +550,6 @@ fn test_vote_fail() {
             COST_VOTING_CONTRACT_TESTNET.clone(),
             &BOOT_CODE_COST_VOTING,
             None,
-            ASTRules::PrecheckSize,
         )
         .unwrap();
 
@@ -522,7 +560,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "submit-proposal",
-                &symbols_from_values(vec![
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
                     Value::Principal(
                         PrincipalData::parse_qualified_contract_principal(
                             "ST000000000000000000002AMW42H.function-name2"
@@ -554,7 +592,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -571,7 +609,10 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "vote-proposal",
-                &symbols_from_values(vec![Value::UInt(0), Value::UInt(USTX_PER_HOLDER + 1)]),
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
+                    Value::UInt(0),
+                    Value::UInt(USTX_PER_HOLDER + 1)
+                ]),
             )
             .unwrap()
             .0,
@@ -588,7 +629,10 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "vote-proposal",
-                &symbols_from_values(vec![Value::UInt(0), Value::UInt(USTX_PER_HOLDER)]),
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
+                    Value::UInt(0),
+                    Value::UInt(USTX_PER_HOLDER),
+                ]),
             )
             .unwrap()
             .0;
@@ -601,7 +645,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -618,7 +662,7 @@ fn test_vote_fail() {
             None,
             COST_VOTING_CONTRACT_TESTNET.clone(),
             "veto",
-            &symbols_from_values(vec![Value::UInt(0)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)]),
         )
         .unwrap();
 
@@ -628,7 +672,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "get-proposal-vetos",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -647,7 +691,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "veto",
-                &symbols_from_values(vec![Value::UInt(0)]),
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)]),
             )
             .unwrap();
 
@@ -658,7 +702,7 @@ fn test_vote_fail() {
                     None,
                     COST_VOTING_CONTRACT_TESTNET.clone(),
                     "veto",
-                    &symbols_from_values(vec![Value::UInt(0)])
+                    crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
                 )
                 .unwrap()
                 .0,
@@ -682,7 +726,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-miners",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -707,7 +751,7 @@ fn test_vote_fail() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-miners",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -728,7 +772,6 @@ fn test_vote_confirm() {
             COST_VOTING_CONTRACT_TESTNET.clone(),
             &BOOT_CODE_COST_VOTING,
             None,
-            ASTRules::PrecheckSize,
         )
         .unwrap();
 
@@ -739,7 +782,7 @@ fn test_vote_confirm() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "submit-proposal",
-                &symbols_from_values(vec![
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
                     Value::Principal(
                         PrincipalData::parse_qualified_contract_principal(
                             "ST000000000000000000002AMW42H.function-name2"
@@ -771,7 +814,7 @@ fn test_vote_confirm() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -788,7 +831,10 @@ fn test_vote_confirm() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "vote-proposal",
-                &symbols_from_values(vec![Value::UInt(0), Value::UInt(USTX_PER_HOLDER)]),
+                crate::clarity_vm::compat::values_for_legacy_call(vec![
+                    Value::UInt(0),
+                    Value::UInt(USTX_PER_HOLDER),
+                ]),
             )
             .unwrap()
             .0;
@@ -801,7 +847,7 @@ fn test_vote_confirm() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-votes",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -829,7 +875,7 @@ fn test_vote_confirm() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-miners",
-                &symbols_from_values(vec![Value::UInt(0)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(0)])
             )
             .unwrap()
             .0,
@@ -851,7 +897,6 @@ fn test_vote_too_many_confirms() {
             COST_VOTING_CONTRACT_TESTNET.clone(),
             &BOOT_CODE_COST_VOTING,
             None,
-            ASTRules::PrecheckSize,
         )
         .unwrap();
 
@@ -863,7 +908,7 @@ fn test_vote_too_many_confirms() {
                     None,
                     COST_VOTING_CONTRACT_TESTNET.clone(),
                     "submit-proposal",
-                    &symbols_from_values(vec![
+                    crate::clarity_vm::compat::values_for_legacy_call(vec![
                         Value::Principal(
                             PrincipalData::parse_qualified_contract_principal(
                                 "ST000000000000000000002AMW42H.function-name2"
@@ -898,7 +943,7 @@ fn test_vote_too_many_confirms() {
                         None,
                         COST_VOTING_CONTRACT_TESTNET.clone(),
                         "vote-proposal",
-                        &symbols_from_values(vec![
+                        crate::clarity_vm::compat::values_for_legacy_call(vec![
                             Value::UInt(i as u128),
                             Value::UInt(USTX_PER_HOLDER)
                         ]),
@@ -916,7 +961,7 @@ fn test_vote_too_many_confirms() {
                     None,
                     COST_VOTING_CONTRACT_TESTNET.clone(),
                     "confirm-votes",
-                    &symbols_from_values(vec![Value::UInt(i as u128)])
+                    crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(i as u128)])
                 )
                 .unwrap()
                 .0,
@@ -930,7 +975,7 @@ fn test_vote_too_many_confirms() {
                     None,
                     COST_VOTING_CONTRACT_TESTNET.clone(),
                     "withdraw-votes",
-                    &symbols_from_values(vec![
+                    crate::clarity_vm::compat::values_for_legacy_call(vec![
                         Value::UInt(i as u128),
                         Value::UInt(USTX_PER_HOLDER),
                     ]),
@@ -959,7 +1004,7 @@ fn test_vote_too_many_confirms() {
                     None,
                     COST_VOTING_CONTRACT_TESTNET.clone(),
                     "confirm-miners",
-                    &symbols_from_values(vec![Value::UInt(i as u128)])
+                    crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(i as u128)])
                 )
                 .unwrap()
                 .0,
@@ -974,7 +1019,9 @@ fn test_vote_too_many_confirms() {
                 None,
                 COST_VOTING_CONTRACT_TESTNET.clone(),
                 "confirm-miners",
-                &symbols_from_values(vec![Value::UInt(MAX_CONFIRMATIONS_PER_BLOCK)])
+                crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(
+                    MAX_CONFIRMATIONS_PER_BLOCK
+                )])
             )
             .unwrap()
             .0,

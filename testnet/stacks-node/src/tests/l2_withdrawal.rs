@@ -58,8 +58,10 @@ fn withdraw_unregistered_asset() {
     let l2_rpc_origin = format!("http://{}", &config.node.rpc_bind);
     let mut l2_nonce = 0;
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(user_addr.into(), "subnet-controller".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        "subnet-controller".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -159,10 +161,10 @@ fn withdraw_unregistered_asset() {
         config.node.chain_id,
         l2_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "gift-nft",
-        &[Value::Principal(user_addr.into()), Value::UInt(5)],
+        &[Value::Principal(user_addr.clone().into()), Value::UInt(5)],
     );
     l2_nonce += 1;
 
@@ -184,11 +186,11 @@ fn withdraw_unregistered_asset() {
         "nft-withdraw?",
         &[
             Value::Principal(PrincipalData::Contract(QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("simple-nft"),
+                user_addr.clone().into(),
+                ContractName::try_from("simple-nft").expect("valid test name"),
             ))),
             Value::UInt(5),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
 
@@ -205,7 +207,7 @@ fn withdraw_unregistered_asset() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(5).serialize_to_hex()],
+        vec![Value::UInt(5).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -221,7 +223,7 @@ fn withdraw_unregistered_asset() {
     );
     assert_eq!(
         owner,
-        Value::some(Value::Principal(user_addr.into())).unwrap()
+        Value::some(Value::Principal(user_addr.clone().into())).unwrap()
     );
 
     // Check that the user does not own the subnet-native NFT on the L1
@@ -230,7 +232,7 @@ fn withdraw_unregistered_asset() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());

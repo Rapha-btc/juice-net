@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::{ASTRules, InterpreterResult};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::chainstate::burn::db::sortdb::{
@@ -11,7 +12,7 @@ use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, HeadersDB, SqliteConnection,
     NULL_BURN_STATE_DB, NULL_HEADER_DB,
 };
-use clarity::vm::errors::{InterpreterResult, RuntimeErrorType};
+use clarity::vm::errors::RuntimeError;
 
 use crate::chainstate::stacks::db::ChainstateTx;
 use crate::chainstate::stacks::index::marf::MarfConnection;
@@ -34,9 +35,23 @@ pub mod marf;
 pub struct HeadersDBConn<'a>(pub &'a Connection);
 
 impl<'a> HeadersDB for HeadersDBConn<'a> {
+    fn get_stacks_block_time_for_block(&self, id: &StacksBlockId) -> Option<u64> {
+        get_stacks_header_info(self.0, id).map(|h| h.burn_header_timestamp)
+    }
+    fn get_stacks_height_for_tenure_height(&self, tip: &StacksBlockId, height: u32) -> Option<u32> {
+        get_stacks_header_info(self.0, tip).and_then(|h| {
+            if u64::from(height) <= h.anchored_header.total_work.work {
+                Some(height)
+            } else {
+                None
+            }
+        })
+    }
+
     fn get_stacks_block_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<BlockHeaderHash> {
         get_stacks_header_info(self.0, id_bhh).map(|x| x.anchored_header.block_hash())
     }
@@ -48,11 +63,19 @@ impl<'a> HeadersDB for HeadersDBConn<'a> {
         get_stacks_header_info(self.0, id_bhh).map(|x| x.burn_header_hash)
     }
 
-    fn get_consensus_hash_for_block(&self, id_bhh: &StacksBlockId) -> Option<ConsensusHash> {
+    fn get_consensus_hash_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<ConsensusHash> {
         get_stacks_header_info(self.0, id_bhh).map(|x| x.consensus_hash)
     }
 
-    fn get_burn_block_time_for_block(&self, id_bhh: &StacksBlockId) -> Option<u64> {
+    fn get_burn_block_time_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: Option<&StacksEpochId>,
+    ) -> Option<u64> {
         get_stacks_header_info(self.0, id_bhh).map(|x| x.burn_header_timestamp)
     }
 
@@ -60,35 +83,71 @@ impl<'a> HeadersDB for HeadersDBConn<'a> {
         get_stacks_header_info(self.0, id_bhh).map(|x| x.burn_header_height)
     }
 
-    fn get_vrf_seed_for_block(&self, id_bhh: &StacksBlockId) -> Option<VRFSeed> {
+    fn get_vrf_seed_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<VRFSeed> {
         get_stacks_header_info(self.0, id_bhh)
             .map(|x| VRFSeed::from_proof(&x.anchored_header.proof))
     }
 
-    fn get_miner_address(&self, id_bhh: &StacksBlockId) -> Option<StacksAddress> {
+    fn get_miner_address(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<StacksAddress> {
         get_miner_info(self.0, id_bhh).map(|x| x.address)
     }
 
-    fn get_burnchain_tokens_spent_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_burnchain_tokens_spent_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 
     fn get_burnchain_tokens_spent_for_winning_block(
         &self,
         _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<u128> {
         None
     }
 
-    fn get_tokens_earned_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_tokens_earned_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 }
 
 impl<'a> HeadersDB for ChainstateTx<'a> {
+    fn get_stacks_block_time_for_block(&self, id: &StacksBlockId) -> Option<u64> {
+        get_stacks_header_info(self.deref().deref(), id).map(|h| h.burn_header_timestamp)
+    }
+    fn get_stacks_height_for_tenure_height(&self, tip: &StacksBlockId, height: u32) -> Option<u32> {
+        get_stacks_header_info(self.deref().deref(), tip).and_then(|h| {
+            if u64::from(height) <= h.anchored_header.total_work.work {
+                Some(height)
+            } else {
+                None
+            }
+        })
+    }
+
     fn get_stacks_block_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<BlockHeaderHash> {
         get_stacks_header_info(self.deref().deref(), id_bhh).map(|x| x.anchored_header.block_hash())
     }
@@ -100,11 +159,19 @@ impl<'a> HeadersDB for ChainstateTx<'a> {
         get_stacks_header_info(self.deref().deref(), id_bhh).map(|x| x.burn_header_hash)
     }
 
-    fn get_consensus_hash_for_block(&self, id_bhh: &StacksBlockId) -> Option<ConsensusHash> {
+    fn get_consensus_hash_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<ConsensusHash> {
         get_stacks_header_info(self.deref().deref(), id_bhh).map(|x| x.consensus_hash)
     }
 
-    fn get_burn_block_time_for_block(&self, id_bhh: &StacksBlockId) -> Option<u64> {
+    fn get_burn_block_time_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: Option<&StacksEpochId>,
+    ) -> Option<u64> {
         get_stacks_header_info(self.deref().deref(), id_bhh).map(|x| x.burn_header_timestamp)
     }
 
@@ -112,35 +179,71 @@ impl<'a> HeadersDB for ChainstateTx<'a> {
         get_stacks_header_info(self.deref().deref(), id_bhh).map(|x| x.burn_header_height)
     }
 
-    fn get_vrf_seed_for_block(&self, id_bhh: &StacksBlockId) -> Option<VRFSeed> {
+    fn get_vrf_seed_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<VRFSeed> {
         get_stacks_header_info(self.deref().deref(), id_bhh)
             .map(|x| VRFSeed::from_proof(&x.anchored_header.proof))
     }
 
-    fn get_miner_address(&self, id_bhh: &StacksBlockId) -> Option<StacksAddress> {
+    fn get_miner_address(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<StacksAddress> {
         get_miner_info(self.deref().deref(), id_bhh).map(|x| x.address)
     }
 
-    fn get_burnchain_tokens_spent_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_burnchain_tokens_spent_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 
     fn get_burnchain_tokens_spent_for_winning_block(
         &self,
         _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<u128> {
         None
     }
 
-    fn get_tokens_earned_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_tokens_earned_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 }
 
 impl HeadersDB for crate::chainstate::stacks::index::marf::MARF<StacksBlockId> {
+    fn get_stacks_block_time_for_block(&self, id: &StacksBlockId) -> Option<u64> {
+        get_stacks_header_info(self.sqlite_conn(), id).map(|h| h.burn_header_timestamp)
+    }
+    fn get_stacks_height_for_tenure_height(&self, tip: &StacksBlockId, height: u32) -> Option<u32> {
+        get_stacks_header_info(self.sqlite_conn(), tip).and_then(|h| {
+            if u64::from(height) <= h.anchored_header.total_work.work {
+                Some(height)
+            } else {
+                None
+            }
+        })
+    }
+
     fn get_stacks_block_header_hash_for_block(
         &self,
         id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<BlockHeaderHash> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh).map(|x| x.anchored_header.block_hash())
     }
@@ -152,11 +255,19 @@ impl HeadersDB for crate::chainstate::stacks::index::marf::MARF<StacksBlockId> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh).map(|x| x.burn_header_hash)
     }
 
-    fn get_consensus_hash_for_block(&self, id_bhh: &StacksBlockId) -> Option<ConsensusHash> {
+    fn get_consensus_hash_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<ConsensusHash> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh).map(|x| x.consensus_hash)
     }
 
-    fn get_burn_block_time_for_block(&self, id_bhh: &StacksBlockId) -> Option<u64> {
+    fn get_burn_block_time_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _epoch: Option<&StacksEpochId>,
+    ) -> Option<u64> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh).map(|x| x.burn_header_timestamp)
     }
 
@@ -164,27 +275,49 @@ impl HeadersDB for crate::chainstate::stacks::index::marf::MARF<StacksBlockId> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh).map(|x| x.burn_header_height)
     }
 
-    fn get_vrf_seed_for_block(&self, id_bhh: &StacksBlockId) -> Option<VRFSeed> {
+    fn get_vrf_seed_for_block(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<VRFSeed> {
         get_stacks_header_info(self.sqlite_conn(), id_bhh)
             .map(|x| VRFSeed::from_proof(&x.anchored_header.proof))
     }
 
-    fn get_miner_address(&self, id_bhh: &StacksBlockId) -> Option<StacksAddress> {
+    fn get_miner_address(
+        &self,
+        id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<StacksAddress> {
         get_miner_info(self.sqlite_conn(), id_bhh).map(|x| x.address)
     }
 
-    fn get_burnchain_tokens_spent_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_burnchain_tokens_spent_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 
     fn get_burnchain_tokens_spent_for_winning_block(
         &self,
         _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
     ) -> Option<u128> {
         None
     }
 
-    fn get_tokens_earned_for_block(&self, _id_bhh: &StacksBlockId) -> Option<u128> {
+    fn get_tokens_earned_for_block(
+        &self,
+        _id_bhh: &StacksBlockId,
+        _tip: &StacksBlockId,
+        _epoch: &StacksEpochId,
+    ) -> Option<u128> {
         None
     }
 }
@@ -192,7 +325,7 @@ impl HeadersDB for crate::chainstate::stacks::index::marf::MARF<StacksBlockId> {
 fn get_stacks_header_info(conn: &DBConn, id_bhh: &StacksBlockId) -> Option<StacksHeaderInfo> {
     conn.query_row(
         "SELECT * FROM block_headers WHERE index_block_hash = ?",
-        [id_bhh].iter(),
+        [id_bhh],
         |x| Ok(StacksHeaderInfo::from_row(x).expect("Bad stacks header info in database")),
     )
     .optional()
@@ -202,7 +335,7 @@ fn get_stacks_header_info(conn: &DBConn, id_bhh: &StacksBlockId) -> Option<Stack
 fn get_miner_info(conn: &DBConn, id_bhh: &StacksBlockId) -> Option<MinerPaymentSchedule> {
     conn.query_row(
         "SELECT * FROM payments WHERE index_block_hash = ? AND miner = 1",
-        [id_bhh].iter(),
+        [id_bhh],
         |x| Ok(MinerPaymentSchedule::from_row(x).expect("Bad payment info in database")),
     )
     .optional()
@@ -210,6 +343,23 @@ fn get_miner_info(conn: &DBConn, id_bhh: &StacksBlockId) -> Option<MinerPaymentS
 }
 
 impl BurnStateDB for SortitionHandleTx<'_> {
+    fn get_tip_sortition_id(&self) -> Option<SortitionId> {
+        Some(self.context.chain_tip.clone())
+    }
+    fn get_tip_burn_block_height(&self) -> Option<u32> {
+        self.get_tip_sortition_id()
+            .and_then(|id| self.get_burn_block_height(&id))
+    }
+    fn get_v3_unlock_height(&self) -> u32 {
+        u32::MAX
+    }
+    fn get_pox_4_activation_height(&self) -> u32 {
+        u32::MAX
+    }
+    fn get_pox_5_activation_height(&self) -> u32 {
+        u32::MAX
+    }
+
     fn get_burn_block_height(&self, sortition_id: &SortitionId) -> Option<u32> {
         match SortitionDB::get_block_snapshot(self.tx(), sortition_id) {
             Ok(Some(x)) => Some(x.block_height as u32),
@@ -282,20 +432,36 @@ impl BurnStateDB for SortitionHandleTx<'_> {
             _ => return None,
         }
     }
-    fn get_ast_rules(&self, height: u32) -> clarity::vm::ast::ASTRules {
-        SortitionDB::get_ast_rules(self.tx(), height.into()).expect("BUG: failed to get AST rules")
-    }
 
     fn get_pox_payout_addrs(
         &self,
         _: u32,
         _: &SortitionId,
     ) -> std::option::Option<(Vec<TupleData>, u128)> {
-        todo!()
+        None // Juice net has no PoX reward set.
     }
 }
 
 impl BurnStateDB for SortitionDBConn<'_> {
+    fn get_tip_sortition_id(&self) -> Option<SortitionId> {
+        SortitionDB::get_canonical_burn_chain_tip(self.conn())
+            .ok()
+            .map(|h| h.sortition_id)
+    }
+    fn get_tip_burn_block_height(&self) -> Option<u32> {
+        self.get_tip_sortition_id()
+            .and_then(|id| self.get_burn_block_height(&id))
+    }
+    fn get_v3_unlock_height(&self) -> u32 {
+        u32::MAX
+    }
+    fn get_pox_4_activation_height(&self) -> u32 {
+        u32::MAX
+    }
+    fn get_pox_5_activation_height(&self) -> u32 {
+        u32::MAX
+    }
+
     fn get_burn_block_height(&self, sortition_id: &SortitionId) -> Option<u32> {
         match SortitionDB::get_block_snapshot(self.conn(), sortition_id) {
             Ok(Some(x)) => Some(x.block_height as u32),
@@ -356,88 +522,15 @@ impl BurnStateDB for SortitionDBConn<'_> {
             _ => return None,
         }
     }
-    fn get_ast_rules(&self, height: u32) -> clarity::vm::ast::ASTRules {
-        SortitionDB::get_ast_rules(self.conn(), height.into())
-            .expect("BUG: failed to get AST rules")
-    }
 
     fn get_pox_payout_addrs(
         &self,
         _: u32,
         _: &SortitionId,
     ) -> std::option::Option<(Vec<TupleData>, u128)> {
-        todo!()
+        None // Juice net has no PoX reward set.
     }
 }
 
-pub struct MemoryBackingStore {
-    side_store: Connection,
-}
-
-impl MemoryBackingStore {
-    pub fn new() -> MemoryBackingStore {
-        let side_store = SqliteConnection::memory().unwrap();
-
-        let mut memory_marf = MemoryBackingStore { side_store };
-
-        memory_marf.as_clarity_db().initialize();
-
-        memory_marf
-    }
-
-    pub fn as_clarity_db<'a>(&'a mut self) -> ClarityDatabase<'a> {
-        ClarityDatabase::new(self, &NULL_HEADER_DB, &NULL_BURN_STATE_DB)
-    }
-
-    pub fn as_analysis_db<'a>(&'a mut self) -> AnalysisDatabase<'a> {
-        AnalysisDatabase::new(self)
-    }
-}
-
-impl ClarityBackingStore for MemoryBackingStore {
-    fn set_block_hash(&mut self, bhh: StacksBlockId) -> InterpreterResult<StacksBlockId> {
-        Err(RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0)).into())
-    }
-
-    fn get(&mut self, key: &str) -> Option<String> {
-        SqliteConnection::get(self.get_side_store(), key)
-    }
-
-    fn get_with_proof(&mut self, key: &str) -> Option<(String, Vec<u8>)> {
-        SqliteConnection::get(self.get_side_store(), key).map(|x| (x, vec![]))
-    }
-
-    fn get_side_store(&mut self) -> &Connection {
-        &self.side_store
-    }
-
-    fn get_block_at_height(&mut self, height: u32) -> Option<StacksBlockId> {
-        if height == 0 {
-            Some(StacksBlockId::sentinel())
-        } else {
-            None
-        }
-    }
-
-    fn get_open_chain_tip(&mut self) -> StacksBlockId {
-        StacksBlockId::sentinel()
-    }
-
-    fn get_open_chain_tip_height(&mut self) -> u32 {
-        0
-    }
-
-    fn get_current_block_height(&mut self) -> u32 {
-        0
-    }
-
-    fn get_cc_special_cases_handler(&self) -> Option<SpecialCaseHandler> {
-        Some(&handle_contract_call_special_cases)
-    }
-
-    fn put_all(&mut self, items: Vec<(String, String)>) {
-        for (key, value) in items.into_iter() {
-            SqliteConnection::put(self.get_side_store(), &key, &value);
-        }
-    }
-}
+// Reuse upstream's fallible SQLite memory store rather than maintaining a fork.
+pub use clarity::vm::database::MemoryBackingStore;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use self::commitment::Error as CommitmentError;
-use clarity::vm::errors::Error as ClarityError;
+use clarity::vm::errors::VmExecutionError as ClarityError;
 use reqwest::Error as ReqwestError;
 use stacks::burnchains;
 use stacks::burnchains::indexer::BurnchainChannel;

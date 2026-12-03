@@ -1162,7 +1162,7 @@ impl NodeConfig {
             local_peer_seed: local_peer_seed.to_vec(),
             miner: false,
             mock_mining: false,
-            mine_microblocks: true,
+            mine_microblocks: false,
             microblock_frequency: 15_000,
             max_microblocks: u16::MAX as u64,
             wait_time_for_microblocks: 0,
@@ -1230,7 +1230,7 @@ impl NodeConfig {
         let sockaddr = deny_node.to_socket_addrs().unwrap().next().unwrap();
         let neighbor = NodeConfig::default_neighbor(
             sockaddr,
-            Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::new()),
+            Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::random()),
             chain_id,
             peer_version,
         );

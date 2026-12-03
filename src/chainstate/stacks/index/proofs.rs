@@ -41,8 +41,8 @@ use crate::chainstate::stacks::index::storage::{TrieFileStorage, TrieStorageConn
 use crate::chainstate::stacks::index::trie::Trie;
 use crate::chainstate::stacks::index::Error;
 use crate::chainstate::stacks::index::{BlockMap, MarfTrieId};
+use crate::clarity_vm::compat::slice_partialeq;
 use stacks_common::util::hash::to_hex;
-use stacks_common::util::slice_partialeq;
 
 use crate::chainstate::stacks::index::TrieHashExtension;
 use crate::chainstate::stacks::index::{

@@ -53,8 +53,8 @@ use crate::util_lib::db::{tx_begin_immediate, DBConn, FromRow};
 use crate::util_lib::strings::StacksString;
 use clarity::vm::{
     database::HeadersDB,
-    errors::Error as ClarityError,
-    errors::RuntimeErrorType,
+    errors::RuntimeError,
+    errors::VmExecutionError as ClarityError,
     test_util::TEST_BURN_STATE_DB,
     types::{PrincipalData, QualifiedContractIdentifier},
     ClarityName, ContractName, Value,
@@ -168,7 +168,7 @@ pub fn make_block(
         &mut chainstate_tx,
         &new_index_hash,
         &new_tip_info,
-        &ExecutionCost::zero(),
+        &ExecutionCost::ZERO,
     )
     .unwrap();
 
@@ -230,14 +230,10 @@ fn mempool_walk_over_fork() {
         let block = &blocks_to_broadcast_in[ix];
         let good_tx = &txs[ix];
 
-        let origin_address = StacksAddress {
-            version: 22,
-            bytes: Hash160::from_data(&[ix as u8; 32]),
-        };
-        let sponsor_address = StacksAddress {
-            version: 22,
-            bytes: Hash160::from_data(&[0x80 | (ix as u8); 32]),
-        };
+        let origin_address = StacksAddress::new(22, Hash160::from_data(&[ix as u8; 32]))
+            .expect("valid test address");
+        let sponsor_address = StacksAddress::new(22, Hash160::from_data(&[0x80 | (ix as u8); 32]))
+            .expect("valid test address");
 
         let txid = good_tx.txid();
         let tx_bytes = good_tx.serialize_to_vec();
@@ -255,7 +251,7 @@ fn mempool_walk_over_fork() {
             &mut chainstate,
             &block.0,
             &block.1,
-            txid,
+            txid.clone(),
             tx_bytes,
             tx_fee,
             height,
@@ -304,7 +300,7 @@ fn mempool_walk_over_fork() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -343,7 +339,7 @@ fn mempool_walk_over_fork() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -381,7 +377,7 @@ fn mempool_walk_over_fork() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -424,7 +420,7 @@ fn mempool_walk_over_fork() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -465,7 +461,7 @@ fn mempool_walk_over_fork() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -489,14 +485,10 @@ fn mempool_walk_over_fork() {
     let mut mempool_tx = mempool.tx_begin().unwrap();
     let block = &b_1;
     let tx = &txs[1];
-    let origin_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[1; 32]),
-    };
-    let sponsor_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[0x81; 32]),
-    };
+    let origin_address =
+        StacksAddress::new(22, Hash160::from_data(&[1; 32])).expect("valid test address");
+    let sponsor_address =
+        StacksAddress::new(22, Hash160::from_data(&[0x81; 32])).expect("valid test address");
 
     let txid = tx.txid();
     let tx_bytes = tx.serialize_to_vec();
@@ -514,7 +506,7 @@ fn mempool_walk_over_fork() {
         &mut chainstate,
         &block.0,
         &block.1,
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -542,14 +534,10 @@ fn mempool_walk_over_fork() {
     let mut mempool_tx = mempool.tx_begin().unwrap();
     let block = &b_4;
     let tx = &txs[1];
-    let origin_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[0; 32]),
-    };
-    let sponsor_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[1; 32]),
-    };
+    let origin_address =
+        StacksAddress::new(22, Hash160::from_data(&[0; 32])).expect("valid test address");
+    let sponsor_address =
+        StacksAddress::new(22, Hash160::from_data(&[1; 32])).expect("valid test address");
 
     let txid = tx.txid();
     let tx_bytes = tx.serialize_to_vec();
@@ -567,7 +555,7 @@ fn mempool_walk_over_fork() {
         &mut chainstate,
         &block.0,
         &block.1,
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -636,7 +624,7 @@ fn test_iterate_candidates_consider_no_estimate_tx_prob() {
 
         let origin_address = tx.origin_address();
         let origin_nonce = tx.get_origin_nonce();
-        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address);
+        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address.clone());
         let sponsor_nonce = tx.get_sponsor_nonce().unwrap_or(origin_nonce);
 
         tx.set_tx_fee(100);
@@ -650,7 +638,7 @@ fn test_iterate_candidates_consider_no_estimate_tx_prob() {
             &mut chainstate,
             &b_1.0,
             &b_1.1,
-            txid,
+            txid.clone(),
             tx_bytes,
             tx_fee,
             height,
@@ -705,7 +693,7 @@ fn test_iterate_candidates_consider_no_estimate_tx_prob() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -743,7 +731,7 @@ fn test_iterate_candidates_consider_no_estimate_tx_prob() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -781,7 +769,7 @@ fn test_iterate_candidates_consider_no_estimate_tx_prob() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event(),
@@ -836,7 +824,7 @@ fn test_iterate_candidates_skipped_transaction() {
 
         let origin_address = tx.origin_address();
         let origin_nonce = tx.get_origin_nonce();
-        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address);
+        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address.clone());
         let sponsor_nonce = tx.get_sponsor_nonce().unwrap_or(origin_nonce);
 
         tx.set_tx_fee(100);
@@ -894,7 +882,7 @@ fn test_iterate_candidates_skipped_transaction() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event()
@@ -953,7 +941,7 @@ fn test_iterate_candidates_processing_error_transaction() {
 
         let origin_address = tx.origin_address();
         let origin_nonce = tx.get_origin_nonce();
-        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address);
+        let sponsor_address = tx.sponsor_address().unwrap_or(origin_address.clone());
         let sponsor_nonce = tx.get_sponsor_nonce().unwrap_or(origin_nonce);
 
         tx.set_tx_fee(100);
@@ -1013,7 +1001,7 @@ fn test_iterate_candidates_processing_error_transaction() {
                                     available_tx.tx.tx.clone(),
                                     vec![],
                                     Value::okay(Value::Bool(true)).unwrap(),
-                                    ExecutionCost::zero(),
+                                    ExecutionCost::ZERO,
                                 ),
                             )
                             .convert_to_event()
@@ -1069,14 +1057,10 @@ fn mempool_do_not_replace_tx() {
     let mut mempool_tx = mempool.tx_begin().unwrap();
 
     // do an initial insert
-    let origin_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[0; 32]),
-    };
-    let sponsor_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&[1; 32]),
-    };
+    let origin_address =
+        StacksAddress::new(22, Hash160::from_data(&[0; 32])).expect("valid test address");
+    let sponsor_address =
+        StacksAddress::new(22, Hash160::from_data(&[1; 32])).expect("valid test address");
 
     tx.set_tx_fee(123);
 
@@ -1100,7 +1084,7 @@ fn mempool_do_not_replace_tx() {
         &mut chainstate,
         &b_1.0,
         &b_1.1,
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -1128,7 +1112,7 @@ fn mempool_do_not_replace_tx() {
         &mut chainstate,
         &b_2.0,
         &b_2.1,
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -1168,14 +1152,10 @@ fn mempool_db_load_store_replace_tx() {
     eprintln!("add all txs");
     for (i, mut tx) in txs.drain(..).enumerate() {
         // make sure each address is unique per tx (not the case in codec_all_transactions)
-        let origin_address = StacksAddress {
-            version: 22,
-            bytes: Hash160::from_data(&i.to_be_bytes()),
-        };
-        let sponsor_address = StacksAddress {
-            version: 22,
-            bytes: Hash160::from_data(&(i + 1).to_be_bytes()),
-        };
+        let origin_address = StacksAddress::new(22, Hash160::from_data(&i.to_be_bytes()))
+            .expect("valid test address");
+        let sponsor_address = StacksAddress::new(22, Hash160::from_data(&(i + 1).to_be_bytes()))
+            .expect("valid test address");
 
         tx.set_tx_fee(123);
 
@@ -1202,7 +1182,7 @@ fn mempool_db_load_store_replace_tx() {
             &mut chainstate,
             &ConsensusHash([0x1; 20]),
             &BlockHeaderHash([0x2; 32]),
-            txid,
+            txid.clone(),
             tx_bytes,
             tx_fee,
             height,
@@ -1235,7 +1215,7 @@ fn mempool_db_load_store_replace_tx() {
         assert_eq!(tx_info.metadata.block_height, height);
 
         // test replace-by-fee with a higher fee
-        let old_txid = txid;
+        let old_txid = txid.clone();
 
         tx.set_tx_fee(124);
         assert!(txid != tx.txid());
@@ -1259,7 +1239,7 @@ fn mempool_db_load_store_replace_tx() {
             &mut chainstate,
             &ConsensusHash([0x1; 20]),
             &BlockHeaderHash([0x2; 32]),
-            txid,
+            txid.clone(),
             tx_bytes,
             tx_fee,
             height,
@@ -1303,7 +1283,7 @@ fn mempool_db_load_store_replace_tx() {
         assert_eq!(tx_info.metadata.block_height, height);
 
         // test replace-by-fee with a lower fee
-        let old_txid = txid;
+        let old_txid = txid.clone();
 
         tx.set_tx_fee(122);
         assert!(txid != tx.txid());
@@ -1319,7 +1299,7 @@ fn mempool_db_load_store_replace_tx() {
             &mut chainstate,
             &ConsensusHash([0x1; 20]),
             &BlockHeaderHash([0x2; 32]),
-            txid,
+            txid.clone(),
             tx_bytes,
             tx_fee,
             height,
@@ -1406,14 +1386,11 @@ fn mempool_db_test_rbf() {
         tx_fee: 456,
         signature: MessageSignature::from_raw(&vec![0xff; 65]),
     });
-    let stx_address = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let stx_address = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
     let payload = TransactionPayload::TokenTransfer(
         PrincipalData::from(QualifiedContractIdentifier {
-            issuer: stx_address.into(),
-            name: "hello-contract-name".into(),
+            issuer: stx_address.clone().into(),
+            name: "hello-contract-name".try_into().expect("valid test name"),
         }),
         123,
         TokenTransferMemo([0u8; 34]),
@@ -1429,14 +1406,10 @@ fn mempool_db_test_rbf() {
     };
 
     let i: usize = 0;
-    let origin_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&i.to_be_bytes()),
-    };
-    let sponsor_address = StacksAddress {
-        version: 22,
-        bytes: Hash160::from_data(&(i + 1).to_be_bytes()),
-    };
+    let origin_address =
+        StacksAddress::new(22, Hash160::from_data(&i.to_be_bytes())).expect("valid test address");
+    let sponsor_address = StacksAddress::new(22, Hash160::from_data(&(i + 1).to_be_bytes()))
+        .expect("valid test address");
 
     tx.set_tx_fee(123);
     let txid = tx.txid();
@@ -1458,7 +1431,7 @@ fn mempool_db_test_rbf() {
         &mut chainstate,
         &ConsensusHash([0x1; 20]),
         &BlockHeaderHash([0x2; 32]),
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -1476,7 +1449,7 @@ fn mempool_db_test_rbf() {
     let tx_info = tx_info_opt.unwrap();
 
     // test replace-by-fee with a higher fee, where the payload is smaller
-    let old_txid = txid;
+    let old_txid = txid.clone();
     let old_tx_fee = tx_fee;
 
     tx.set_tx_fee(124);
@@ -1507,7 +1480,7 @@ fn mempool_db_test_rbf() {
         &mut chainstate,
         &ConsensusHash([0x1; 20]),
         &BlockHeaderHash([0x2; 32]),
-        txid,
+        txid.clone(),
         tx_bytes,
         tx_fee,
         height,
@@ -1543,10 +1516,7 @@ fn test_add_txs_bloom_filter() {
     let chainstate_path = chainstate_path("mempool_add_txs_bloom_filter");
     let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
 
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
     let mut all_txids: Vec<Vec<Txid>> = vec![];
 
@@ -1558,7 +1528,7 @@ fn test_add_txs_bloom_filter() {
         let bf = mempool.get_txid_bloom_filter().unwrap();
         let mut mempool_tx = mempool.tx_begin().unwrap();
         for i in 0..128 {
-            let pk = StacksPrivateKey::new();
+            let pk = StacksPrivateKey::random();
             let mut tx = StacksTransaction {
                 version: TransactionVersion::Testnet,
                 chain_id: 0x80000000,
@@ -1589,7 +1559,7 @@ fn test_add_txs_bloom_filter() {
                 &mut chainstate,
                 &ConsensusHash([0x1 + (block_height as u8); 20]),
                 &BlockHeaderHash([0x2 + (block_height as u8); 32]),
-                txid,
+                txid.clone(),
                 tx_bytes,
                 tx_fee,
                 block_height as u64,
@@ -1651,10 +1621,7 @@ fn test_txtags() {
     let chainstate_path = chainstate_path("mempool_txtags");
     let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
 
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
     let mut seed = [0u8; 32];
     thread_rng().fill_bytes(&mut seed);
@@ -1666,7 +1633,7 @@ fn test_txtags() {
 
         let mut mempool_tx = mempool.tx_begin().unwrap();
         for i in 0..128 {
-            let pk = StacksPrivateKey::new();
+            let pk = StacksPrivateKey::random();
             let mut tx = StacksTransaction {
                 version: TransactionVersion::Testnet,
                 chain_id: 0x80000000,
@@ -1750,10 +1717,7 @@ fn test_make_mempool_sync_data() {
     let chainstate_path = chainstate_path("make_mempool_sync_data");
     let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
 
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
     let mut txids = vec![];
     let mut nonrecent_fp_rates = vec![];
@@ -1761,7 +1725,7 @@ fn test_make_mempool_sync_data() {
         for i in 0..((MAX_BLOOM_COUNTER_TXS + 128) as usize) {
             let mut mempool_tx = mempool.tx_begin().unwrap();
             for j in 0..128 {
-                let pk = StacksPrivateKey::new();
+                let pk = StacksPrivateKey::random();
                 let mut tx = StacksTransaction {
                     version: TransactionVersion::Testnet,
                     chain_id: 0x80000000,
@@ -1929,17 +1893,14 @@ fn test_find_next_missing_transactions() {
     let chainstate_path = chainstate_path("find_next_missing_transactions");
     let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
 
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
     let block_height = 10;
     let mut txids = vec![];
 
     let mut mempool_tx = mempool.tx_begin().unwrap();
     for i in 0..(2 * MAX_BLOOM_COUNTER_TXS) {
-        let pk = StacksPrivateKey::new();
+        let pk = StacksPrivateKey::random();
         let mut tx = StacksTransaction {
             version: TransactionVersion::Testnet,
             chain_id: 0x80000000,
@@ -2199,17 +2160,14 @@ fn test_stream_txs() {
     let chainstate_path = chainstate_path("test_stream_txs");
     let mut mempool = MemPoolDB::open_test(false, 0x80000000, &chainstate_path).unwrap();
 
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
     let mut txs = vec![];
     let block_height = 10;
     let mut total_len = 0;
 
     let mut mempool_tx = mempool.tx_begin().unwrap();
     for i in 0..10 {
-        let pk = StacksPrivateKey::new();
+        let pk = StacksPrivateKey::random();
         let mut tx = StacksTransaction {
             version: TransactionVersion::Testnet,
             chain_id: 0x80000000,
@@ -2448,13 +2406,10 @@ fn test_stream_txs() {
 
 #[test]
 fn test_decode_tx_stream() {
-    let addr = StacksAddress {
-        version: 1,
-        bytes: Hash160([0xff; 20]),
-    };
+    let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
     let mut txs = vec![];
     for _i in 0..10 {
-        let pk = StacksPrivateKey::new();
+        let pk = StacksPrivateKey::random();
         let mut tx = StacksTransaction {
             version: TransactionVersion::Testnet,
             chain_id: 0x80000000,

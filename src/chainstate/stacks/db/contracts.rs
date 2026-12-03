@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::build_ast_with_rules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -42,11 +43,10 @@ use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier, StandardPri
 use clarity::vm::contexts::{AssetMap, OwnedEnvironment};
 
 use clarity::vm::analysis::run_analysis;
-use clarity::vm::ast::build_ast_with_rules;
 use clarity::vm::types::{AssetIdentifier, Value};
 
-pub use clarity::vm::analysis::errors::CheckErrors;
-use clarity::vm::errors::Error as clarity_vm_error;
+pub use clarity::vm::analysis::errors::StaticCheckErrorKind;
+use clarity::vm::errors::VmExecutionError as clarity_vm_error;
 
 use clarity::vm::database::ClarityDatabase;
 
@@ -62,7 +62,9 @@ impl StacksChainState {
         clarity_tx
             .with_clarity_db_readonly(|ref mut db| match db.get_contract(contract_id) {
                 Ok(c) => Ok(Some(c)),
-                Err(clarity_vm_error::Unchecked(CheckErrors::NoSuchContract(_))) => Ok(None),
+                Err(clarity_vm_error::RuntimeCheck(
+                    clarity::vm::errors::RuntimeCheckErrorKind::NoSuchContract(_),
+                )) => Ok(None),
                 Err(e) => Err(clarity_error::Interpreter(e)),
             })
             .map_err(Error::ClarityError)
@@ -76,11 +78,16 @@ impl StacksChainState {
         let epoch = clarity_tx.get_epoch();
         clarity_tx
             .with_clarity_db_readonly(|ref mut db| {
+                let analysis = db.load_contract_analysis(contract_id)?;
+                if analysis
+                    .as_ref()
+                    .and_then(|a| a.persisted_variable_types.get(data_var))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
                 match db.lookup_variable_unknown_descriptor(contract_id, data_var, &epoch) {
                     Ok(c) => Ok(Some(c)),
-                    Err(clarity_vm_error::Unchecked(CheckErrors::NoSuchDataVariable(_))) => {
-                        Ok(None)
-                    }
                     Err(e) => Err(clarity_error::Interpreter(e)),
                 }
             })

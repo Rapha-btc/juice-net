@@ -534,8 +534,9 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &ft_content,
     );
     l1_nonce += 1;
-    let ft_contract_name = ContractName::from("simple-ft");
-    let ft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), ft_contract_name);
+    let ft_contract_name = ContractName::try_from("simple-ft").expect("valid test name");
+    let ft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), ft_contract_name);
 
     let nft_content =
         include_str!("../../../../core-contracts/contracts/output/mocknet/helper/simple-nft.clar");
@@ -548,8 +549,9 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &nft_content,
     );
     l1_nonce += 1;
-    let nft_contract_name = ContractName::from("simple-nft");
-    let nft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), nft_contract_name);
+    let nft_contract_name = ContractName::try_from("simple-nft").expect("valid test name");
+    let nft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), nft_contract_name);
 
     submit_tx(l1_rpc_origin, &nft_publish);
     submit_tx(l1_rpc_origin, &ft_publish);
@@ -588,8 +590,10 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         subnet_ft_content,
     );
     l2_nonce += 1;
-    let subnet_ft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft"));
+    let subnet_ft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-ft").expect("valid test name"),
+    );
 
     // Publish subnet contract for nft-token
     let subnet_nft_content = include_str!(
@@ -604,8 +608,10 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         subnet_nft_content,
     );
     l2_nonce += 1;
-    let subnet_nft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-nft"));
+    let subnet_nft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-nft").expect("valid test name"),
+    );
 
     // Mint a ft-token for user on L1 chain (amount = 1)
     let l1_mint_ft_tx = make_contract_call(
@@ -613,10 +619,10 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "gift-tokens",
-        &[Value::UInt(1), Value::Principal(user_addr.into())],
+        &[Value::UInt(1), Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
     // Mint a nft-token for user on L1 chain (ID = 1)
@@ -625,10 +631,10 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "test-mint",
-        &[Value::Principal(user_addr.into())],
+        &[Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -678,10 +684,12 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     // Check that the user does not own any of the fungible tokens on the subnet now
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -703,7 +711,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -724,13 +732,13 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::none(),
         ],
     );
@@ -740,13 +748,13 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l1_nonce += 1;
@@ -763,10 +771,12 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     // Check that the user owns a fungible token on the subnet now
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -788,7 +798,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -804,16 +814,18 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     );
     assert_eq!(
         addr,
-        Value::some(Value::Principal(user_addr.into())).unwrap()
+        Value::some(Value::Principal(user_addr.clone().into())).unwrap()
     );
 
     // Check that the user does not own the FT on the L1
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -835,7 +847,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -854,7 +866,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     );
     assert_ne!(
         amount,
-        Value::some(Value::Principal(user_addr.into())).unwrap()
+        Value::some(Value::Principal(user_addr.clone().into())).unwrap()
     );
 
     // Withdraw the ft on the L2
@@ -868,11 +880,11 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         "ft-withdraw?",
         &[
             Value::Principal(PrincipalData::Contract(QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("simple-ft"),
+                user_addr.clone().into(),
+                ContractName::try_from("simple-ft").expect("valid test name"),
             ))),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l2_nonce += 1;
@@ -888,11 +900,11 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         "nft-withdraw?",
         &[
             Value::Principal(PrincipalData::Contract(QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("simple-nft"),
+                user_addr.clone().into(),
+                ContractName::try_from("simple-nft").expect("valid test name"),
             ))),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l2_nonce += 1;
@@ -906,10 +918,12 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     // Check that user no longer owns the fungible token on L2 chain.
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -931,7 +945,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -950,10 +964,12 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     // Check that the user does not *yet* own the FT on the L1
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -975,7 +991,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -994,7 +1010,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     );
     assert_ne!(
         amount,
-        Value::some(Value::Principal(user_addr.into())).unwrap()
+        Value::some(Value::Principal(user_addr.clone().into())).unwrap()
     );
 
     let block_data = test_observer::get_blocks();
@@ -1013,14 +1029,16 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
                             return match data_map
                                 .get("type")
                                 .unwrap()
                                 .clone()
                                 .expect_ascii()
+                                .expect("test value type")
                                 .as_str()
                             {
                                 "ft" | "nft" => Some((height, data_map.clone())),
@@ -1043,8 +1061,20 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     let mut withdrawal_height = 0;
     for (height, event) in withdraw_events {
         withdrawal_height = height;
-        let withdrawal_id = event.get("withdrawal-id").unwrap().clone().expect_u128() as u32;
-        match event.get("type").unwrap().clone().expect_ascii().as_str() {
+        let withdrawal_id = event
+            .get("withdrawal-id")
+            .unwrap()
+            .clone()
+            .expect_u128()
+            .expect("test value type") as u32;
+        match event
+            .get("type")
+            .unwrap()
+            .clone()
+            .expect_ascii()
+            .expect("test value type")
+            .as_str()
+        {
             "ft" => ft_withdrawal_id = withdrawal_id,
             "nft" => nft_withdrawal_id = withdrawal_id,
             _ => panic!("Unexpected withdrawal event type"),
@@ -1054,18 +1084,24 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     let nft_withdrawal_entry = get_nft_withdrawal_entry(
         &l2_rpc_origin,
         withdrawal_height,
-        &user_addr,
+        &user_addr.clone(),
         nft_withdrawal_id,
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-nft")),
+        QualifiedContractIdentifier::new(
+            user_addr.clone().into(),
+            ContractName::try_from("simple-nft").expect("valid test name"),
+        ),
         1,
     );
 
     let ft_withdrawal_entry = get_ft_withdrawal_entry(
         &l2_rpc_origin,
         withdrawal_height,
-        &user_addr,
+        &user_addr.clone(),
         ft_withdrawal_id,
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft")),
+        QualifiedContractIdentifier::new(
+            user_addr.clone().into(),
+            ContractName::try_from("simple-ft").expect("valid test name"),
+        ),
         1,
     );
 
@@ -1085,23 +1121,26 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("ft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-ft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-ft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("amount".into(), Value::UInt(1)),
+                    (
+                        "amount".try_into().expect("valid test name"),
+                        Value::UInt(1),
+                    ),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -1112,23 +1151,23 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("nft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-nft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-nft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("id".into(), Value::UInt(1)),
+                    ("id".try_into().expect("valid test name"), Value::UInt(1)),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -1144,7 +1183,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -1181,8 +1220,14 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         ft_sib_data.push(sib_tuple);
@@ -1193,8 +1238,14 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         nft_sib_data.push(sib_tuple);
@@ -1240,13 +1291,13 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             Value::none(),
@@ -1265,13 +1316,13 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(1),
             Value::UInt(withdrawal_height.into()),
             Value::some(Value::Principal(PrincipalData::Contract(
@@ -1295,10 +1346,12 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     // Check that the user owns the fungible token on the L1 chain now
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -1320,7 +1373,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -1339,7 +1392,7 @@ fn l1_deposit_and_withdraw_asset_integration_test() {
     );
     assert_eq!(
         amount,
-        Value::okay(Value::some(Value::Principal(user_addr.into())).unwrap()).unwrap()
+        Value::okay(Value::some(Value::Principal(user_addr.clone().into())).unwrap()).unwrap()
     );
 
     termination_switch.store(false, Ordering::SeqCst);
@@ -1465,7 +1518,7 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         &user_addr,
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-stx",
-        &[Value::UInt(1), Value::Principal(user_addr.into())],
+        &[Value::UInt(1), Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -1498,7 +1551,7 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         &user_addr,
         "simple-stx",
         "subnet-withdraw-stx",
-        &[Value::UInt(1), Value::Principal(user_addr.into())],
+        &[Value::UInt(1), Value::Principal(user_addr.clone().into())],
     );
     // withdraw stx from L2
     submit_tx(&l2_rpc_origin, &l2_withdraw_stx_tx_unauth);
@@ -1520,7 +1573,7 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         &user_addr,
         "simple-stx",
         "subnet-withdraw-stx",
-        &[Value::UInt(1), Value::Principal(user_addr.into())],
+        &[Value::UInt(1), Value::Principal(user_addr.clone().into())],
     );
     l2_nonce += 1;
 
@@ -1544,10 +1597,18 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
-                            if data_map.get("type").unwrap().clone().expect_ascii() == "stx" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
+                            if data_map
+                                .get("type")
+                                .unwrap()
+                                .clone()
+                                .expect_ascii()
+                                .expect("test value type")
+                                == "stx"
+                            {
                                 return Some((height, data_map.clone()));
                             }
                         }
@@ -1569,13 +1630,20 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         .get("withdrawal-id")
         .unwrap()
         .clone()
-        .expect_u128() as u32;
-    let withdrawal_amount: u64 = withdrawal.get("amount").unwrap().clone().expect_u128() as u64;
+        .expect_u128()
+        .expect("test value type") as u32;
+    let withdrawal_amount: u64 = withdrawal
+        .get("amount")
+        .unwrap()
+        .clone()
+        .expect_u128()
+        .expect("test value type") as u64;
     let withdrawal_sender = withdrawal
         .get("sender")
         .unwrap()
         .clone()
         .expect_principal()
+        .unwrap()
         .to_string();
 
     assert_eq!(withdrawal_id, 0);
@@ -1619,14 +1687,17 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("stx".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("amount".into(), Value::UInt(1)),
+                    (
+                        "amount".try_into().expect("valid test name"),
+                        Value::UInt(1),
+                    ),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -1643,7 +1714,7 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -1669,8 +1740,14 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         stx_sib_data.push(sib_tuple);
@@ -1705,7 +1782,7 @@ fn l1_deposit_and_withdraw_stx_integration_test() {
         "withdraw-stx",
         &[
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             root_hash_val,
@@ -1880,8 +1957,10 @@ fn nft_deposit_and_withdraw_integration_test() {
     let l2_rpc_origin = format!("http://{}", &config.node.rpc_bind);
     let mut l2_nonce = 0;
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(user_addr.into(), "subnet-controller".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        "subnet-controller".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -1932,8 +2011,9 @@ fn nft_deposit_and_withdraw_integration_test() {
         &nft_content,
     );
     l1_nonce += 1;
-    let nft_contract_name = ContractName::from("simple-nft");
-    let nft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), nft_contract_name);
+    let nft_contract_name = ContractName::try_from("simple-nft").expect("valid test name");
+    let nft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), nft_contract_name);
 
     submit_tx(l1_rpc_origin, &nft_publish);
 
@@ -1973,8 +2053,10 @@ fn nft_deposit_and_withdraw_integration_test() {
         subnet_nft_content,
     );
     l2_nonce += 1;
-    let subnet_nft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-nft"));
+    let subnet_nft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-nft").expect("valid test name"),
+    );
 
     // Setup subnet contract
     let subnet_setup_nft_tx = make_contract_call(
@@ -2002,10 +2084,10 @@ fn nft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "test-mint",
-        &[Value::Principal(user_addr.into())],
+        &[Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -2015,10 +2097,10 @@ fn nft_deposit_and_withdraw_integration_test() {
         config.node.chain_id,
         l2_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "gift-nft",
-        &[Value::Principal(user_addr.into()), Value::UInt(5)],
+        &[Value::Principal(user_addr.clone().into()), Value::UInt(5)],
     );
     l2_nonce += 1;
 
@@ -2032,7 +2114,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2053,13 +2135,13 @@ fn nft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l1_nonce += 1;
@@ -2077,7 +2159,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2093,7 +2175,7 @@ fn nft_deposit_and_withdraw_integration_test() {
     );
     assert_eq!(
         addr,
-        Value::some(Value::Principal(user_addr.into())).unwrap()
+        Value::some(Value::Principal(user_addr.clone().into())).unwrap()
     );
 
     // Check that the user does not own the L1 native NFT on the L1 anymore (the contract should own it)
@@ -2102,7 +2184,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2122,8 +2204,8 @@ fn nft_deposit_and_withdraw_integration_test() {
     let subnet_contract_principal = Value::okay(
         Value::some(Value::Principal(PrincipalData::Contract(
             QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("subnet-controller"),
+                user_addr.clone().into(),
+                ContractName::try_from("subnet-controller").expect("valid test name"),
             ),
         )))
         .unwrap(),
@@ -2137,7 +2219,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(5).serialize_to_hex()],
+        vec![Value::UInt(5).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2168,7 +2250,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &[
             Value::Principal(PrincipalData::Contract(subnet_nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l2_nonce += 1;
@@ -2183,11 +2265,11 @@ fn nft_deposit_and_withdraw_integration_test() {
         "nft-withdraw?",
         &[
             Value::Principal(PrincipalData::Contract(QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("simple-nft"),
+                user_addr.clone().into(),
+                ContractName::try_from("simple-nft").expect("valid test name"),
             ))),
             Value::UInt(5),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l2_nonce += 1;
@@ -2202,7 +2284,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2223,7 +2305,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(5).serialize_to_hex()],
+        vec![Value::UInt(5).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2245,7 +2327,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2265,8 +2347,8 @@ fn nft_deposit_and_withdraw_integration_test() {
     let subnet_contract_principal = Value::okay(
         Value::some(Value::Principal(PrincipalData::Contract(
             QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("subnet-controller"),
+                user_addr.clone().into(),
+                ContractName::try_from("subnet-controller").expect("valid test name"),
             ),
         )))
         .unwrap(),
@@ -2280,7 +2362,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(5).serialize_to_hex()],
+        vec![Value::UInt(5).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2315,10 +2397,18 @@ fn nft_deposit_and_withdraw_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
-                            if data_map.get("type").unwrap().clone().expect_ascii() == "nft" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
+                            if data_map
+                                .get("type")
+                                .unwrap()
+                                .clone()
+                                .expect_ascii()
+                                .expect("test value type")
+                                == "nft"
+                            {
                                 return Some((height, data_map.clone()));
                             }
                         }
@@ -2367,23 +2457,23 @@ fn nft_deposit_and_withdraw_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("nft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-nft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-nft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("id".into(), Value::UInt(1)),
+                    ("id".try_into().expect("valid test name"), Value::UInt(1)),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -2394,23 +2484,23 @@ fn nft_deposit_and_withdraw_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("nft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-nft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-nft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("id".into(), Value::UInt(5)),
+                    ("id".try_into().expect("valid test name"), Value::UInt(5)),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -2429,7 +2519,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -2456,8 +2546,14 @@ fn nft_deposit_and_withdraw_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         l1_native_nft_sib_data.push(sib_tuple);
@@ -2502,8 +2598,14 @@ fn nft_deposit_and_withdraw_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         subnet_native_nft_sib_data.push(sib_tuple);
@@ -2535,13 +2637,13 @@ fn nft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             Value::some(Value::Principal(PrincipalData::Contract(
@@ -2559,13 +2661,13 @@ fn nft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(5),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(1),
             Value::UInt(withdrawal_height.into()),
             Value::some(Value::Principal(PrincipalData::Contract(
@@ -2592,7 +2694,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2611,7 +2713,7 @@ fn nft_deposit_and_withdraw_integration_test() {
     );
     assert_eq!(
         owner,
-        Value::okay(Value::some(Value::Principal(user_addr.into())).unwrap()).unwrap()
+        Value::okay(Value::some(Value::Principal(user_addr.clone().into())).unwrap()).unwrap()
     );
     // Check that the user owns the subnet native NFT on the L1 chain now
     let res = call_read_only(
@@ -2619,7 +2721,7 @@ fn nft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(5).serialize_to_hex()],
+        vec![Value::UInt(5).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2638,7 +2740,7 @@ fn nft_deposit_and_withdraw_integration_test() {
     );
     assert_eq!(
         owner,
-        Value::okay(Value::some(Value::Principal(user_addr.into())).unwrap()).unwrap()
+        Value::okay(Value::some(Value::Principal(user_addr.clone().into())).unwrap()).unwrap()
     );
 
     termination_switch.store(false, Ordering::SeqCst);
@@ -2680,8 +2782,10 @@ fn nft_deposit_failure_and_refund_integration_test() {
     let l2_rpc_origin = format!("http://{}", &config.node.rpc_bind);
     let mut l2_nonce = 0;
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(user_addr.into(), "subnet-controller".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        "subnet-controller".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -2732,8 +2836,9 @@ fn nft_deposit_failure_and_refund_integration_test() {
         &nft_content,
     );
     l1_nonce += 1;
-    let nft_contract_name = ContractName::from("simple-nft");
-    let nft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), nft_contract_name);
+    let nft_contract_name = ContractName::try_from("simple-nft").expect("valid test name");
+    let nft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), nft_contract_name);
 
     submit_tx(l1_rpc_origin, &nft_publish);
 
@@ -2774,8 +2879,10 @@ fn nft_deposit_failure_and_refund_integration_test() {
         subnet_nft_content,
     );
     l2_nonce += 1;
-    let subnet_nft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-nft"));
+    let subnet_nft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-nft").expect("valid test name"),
+    );
 
     // Setup subnet contract
     let subnet_setup_nft_tx = make_contract_call(
@@ -2803,10 +2910,10 @@ fn nft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "test-mint",
-        &[Value::Principal(user_addr.into())],
+        &[Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -2816,10 +2923,10 @@ fn nft_deposit_failure_and_refund_integration_test() {
         config.node.chain_id,
         l2_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-nft",
         "gift-nft",
-        &[Value::Principal(user_addr.into()), Value::UInt(5)],
+        &[Value::Principal(user_addr.clone().into()), Value::UInt(5)],
     );
     l2_nonce += 1;
 
@@ -2833,7 +2940,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2854,13 +2961,13 @@ fn nft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l1_nonce += 1;
@@ -2878,7 +2985,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-nft",
         "get-token-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2900,7 +3007,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -2920,8 +3027,8 @@ fn nft_deposit_failure_and_refund_integration_test() {
     let subnet_contract_principal = Value::okay(
         Value::some(Value::Principal(PrincipalData::Contract(
             QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("subnet-controller"),
+                user_addr.clone().into(),
+                ContractName::try_from("subnet-controller").expect("valid test name"),
             ),
         )))
         .unwrap(),
@@ -2946,10 +3053,18 @@ fn nft_deposit_failure_and_refund_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
-                            if data_map.get("type").unwrap().clone().expect_ascii() == "nft" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
+                            if data_map
+                                .get("type")
+                                .unwrap()
+                                .clone()
+                                .expect_ascii()
+                                .expect("test value type")
+                                == "nft"
+                            {
                                 return Some((height, data_map.clone()));
                             }
                         }
@@ -2995,23 +3110,23 @@ fn nft_deposit_failure_and_refund_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("nft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-nft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-nft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("id".into(), Value::UInt(1)),
+                    ("id".try_into().expect("valid test name"), Value::UInt(1)),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -3027,7 +3142,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -3054,8 +3169,14 @@ fn nft_deposit_failure_and_refund_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         l1_native_nft_sib_data.push(sib_tuple);
@@ -3087,13 +3208,13 @@ fn nft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-nft-asset",
         &[
             Value::Principal(PrincipalData::Contract(nft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             Value::some(Value::Principal(PrincipalData::Contract(
@@ -3119,7 +3240,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-nft",
         "get-owner",
-        vec![Value::UInt(1).serialize_to_hex()],
+        vec![Value::UInt(1).serialize_to_hex().expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3138,7 +3259,7 @@ fn nft_deposit_failure_and_refund_integration_test() {
     );
     assert_eq!(
         owner,
-        Value::okay(Value::some(Value::Principal(user_addr.into())).unwrap()).unwrap()
+        Value::okay(Value::some(Value::Principal(user_addr.clone().into())).unwrap()).unwrap()
     );
 
     termination_switch.store(false, Ordering::SeqCst);
@@ -3181,8 +3302,10 @@ fn ft_deposit_and_withdraw_integration_test() {
     let l2_rpc_origin = format!("http://{}", &config.node.rpc_bind);
     let mut l2_nonce = 0;
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(user_addr.into(), "subnet-controller".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        "subnet-controller".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -3233,8 +3356,9 @@ fn ft_deposit_and_withdraw_integration_test() {
         &ft_content,
     );
     l1_nonce += 1;
-    let ft_contract_name = ContractName::from("simple-ft");
-    let ft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), ft_contract_name);
+    let ft_contract_name = ContractName::try_from("simple-ft").expect("valid test name");
+    let ft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), ft_contract_name);
 
     submit_tx(l1_rpc_origin, &ft_publish);
 
@@ -3274,8 +3398,10 @@ fn ft_deposit_and_withdraw_integration_test() {
         subnet_simple_ft,
     );
     l2_nonce += 1;
-    let subnet_ft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft"));
+    let subnet_ft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-ft").expect("valid test name"),
+    );
 
     submit_tx(&l2_rpc_origin, &subnet_ft_publish);
     wait_to_confirm_subnet_transactions(&sortition_db);
@@ -3304,10 +3430,10 @@ fn ft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "gift-tokens",
-        &[Value::UInt(2), Value::Principal(user_addr.into())],
+        &[Value::UInt(2), Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -3317,10 +3443,10 @@ fn ft_deposit_and_withdraw_integration_test() {
         config.node.chain_id,
         l2_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "gift-tokens",
-        &[Value::UInt(5), Value::Principal(user_addr.into())],
+        &[Value::UInt(5), Value::Principal(user_addr.clone().into())],
     );
     l2_nonce += 1;
 
@@ -3331,10 +3457,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that the user does not own the L1 native ft on the subnet now
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3355,13 +3483,13 @@ fn ft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(1),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::none(),
         ],
     );
@@ -3377,10 +3505,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that the user owns the L1 native ft on the subnet now
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3399,10 +3529,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that the user now only owns 1 ft on the L1
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3427,7 +3559,9 @@ fn ft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-ft",
         "get-balance",
-        vec![subnet_contract_principal.serialize_to_hex()],
+        vec![subnet_contract_principal
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3454,11 +3588,11 @@ fn ft_deposit_and_withdraw_integration_test() {
         "ft-withdraw?",
         &[
             Value::Principal(PrincipalData::Contract(QualifiedContractIdentifier::new(
-                user_addr.into(),
-                ContractName::from("simple-ft"),
+                user_addr.clone().into(),
+                ContractName::try_from("simple-ft").expect("valid test name"),
             ))),
             Value::UInt(4),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
         ],
     );
     l2_nonce += 1;
@@ -3470,10 +3604,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that user owns the remainder of the tokens on the subnet
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3492,10 +3628,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that the user does not *yet* own the additional ft tokens on the L1
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3527,10 +3665,18 @@ fn ft_deposit_and_withdraw_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
-                            if data_map.get("type").unwrap().clone().expect_ascii() == "ft" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
+                            if data_map
+                                .get("type")
+                                .unwrap()
+                                .clone()
+                                .expect_ascii()
+                                .expect("test value type")
+                                == "ft"
+                            {
                                 return Some((height, data_map.clone()));
                             }
                         }
@@ -3549,9 +3695,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     let ft_withdrawal_entry = get_ft_withdrawal_entry(
         &l2_rpc_origin,
         withdrawal_height,
-        &user_addr,
+        &user_addr.clone(),
         0,
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft")),
+        QualifiedContractIdentifier::new(
+            user_addr.clone().into(),
+            ContractName::try_from("simple-ft").expect("valid test name"),
+        ),
         4,
     );
 
@@ -3571,23 +3720,26 @@ fn ft_deposit_and_withdraw_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("ft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-ft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-ft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("amount".into(), Value::UInt(4)),
+                    (
+                        "amount".try_into().expect("valid test name"),
+                        Value::UInt(4),
+                    ),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -3603,7 +3755,7 @@ fn ft_deposit_and_withdraw_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -3626,8 +3778,14 @@ fn ft_deposit_and_withdraw_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         ft_sib_data.push(sib_tuple);
@@ -3657,13 +3815,13 @@ fn ft_deposit_and_withdraw_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(4),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             Value::none(),
@@ -3688,10 +3846,12 @@ fn ft_deposit_and_withdraw_integration_test() {
     // Check that the user owns the tokens on the L1 chain now
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3714,7 +3874,9 @@ fn ft_deposit_and_withdraw_integration_test() {
         &user_addr,
         "simple-ft",
         "get-balance",
-        vec![subnet_contract_principal.serialize_to_hex()],
+        vec![subnet_contract_principal
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3769,8 +3931,10 @@ fn ft_deposit_failure_and_refund_integration_test() {
     let l2_rpc_origin = format!("http://{}", &config.node.rpc_bind);
     let mut l2_nonce = 0;
 
-    config.burnchain.contract_identifier =
-        QualifiedContractIdentifier::new(user_addr.into(), "subnet-controller".into());
+    config.burnchain.contract_identifier = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        "subnet-controller".try_into().expect("valid test name"),
+    );
 
     config.node.miner = true;
 
@@ -3821,8 +3985,9 @@ fn ft_deposit_failure_and_refund_integration_test() {
         &ft_content,
     );
     l1_nonce += 1;
-    let ft_contract_name = ContractName::from("simple-ft");
-    let ft_contract_id = QualifiedContractIdentifier::new(user_addr.into(), ft_contract_name);
+    let ft_contract_name = ContractName::try_from("simple-ft").expect("valid test name");
+    let ft_contract_id =
+        QualifiedContractIdentifier::new(user_addr.clone().into(), ft_contract_name);
 
     submit_tx(l1_rpc_origin, &ft_publish);
 
@@ -3863,8 +4028,10 @@ fn ft_deposit_failure_and_refund_integration_test() {
         subnet_simple_ft,
     );
     l2_nonce += 1;
-    let subnet_ft_contract_id =
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft"));
+    let subnet_ft_contract_id = QualifiedContractIdentifier::new(
+        user_addr.clone().into(),
+        ContractName::try_from("simple-ft").expect("valid test name"),
+    );
 
     submit_tx(&l2_rpc_origin, &subnet_ft_publish);
     wait_to_confirm_subnet_transactions(&sortition_db);
@@ -3893,10 +4060,10 @@ fn ft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "gift-tokens",
-        &[Value::UInt(10), Value::Principal(user_addr.into())],
+        &[Value::UInt(10), Value::Principal(user_addr.clone().into())],
     );
     l1_nonce += 1;
 
@@ -3909,10 +4076,12 @@ fn ft_deposit_failure_and_refund_integration_test() {
     // Check that user has 0 tokens on L2
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3933,13 +4102,13 @@ fn ft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "deposit-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(3),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::none(),
         ],
     );
@@ -3955,10 +4124,12 @@ fn ft_deposit_failure_and_refund_integration_test() {
     // Check that the deposit failed and user still has 0 tokens on L2
     let res = call_read_only(
         &l2_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -3977,10 +4148,12 @@ fn ft_deposit_failure_and_refund_integration_test() {
     // Check that the user now only owns 7 ft on the L1. Contract should own the rest
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -4005,7 +4178,9 @@ fn ft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-ft",
         "get-balance",
-        vec![subnet_contract_principal.serialize_to_hex()],
+        vec![subnet_contract_principal
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -4038,10 +4213,18 @@ fn ft_deposit_failure_and_refund_integration_test() {
                     let value: Value =
                         serde_json::from_value(contract_event.get("value").unwrap().clone())
                             .unwrap();
-                    let data_map = value.expect_tuple();
+                    let data_map = value.expect_tuple().expect("test value type");
                     if let Ok(event_type) = data_map.get("event") {
-                        if event_type.clone().expect_ascii() == "withdraw" {
-                            if data_map.get("type").unwrap().clone().expect_ascii() == "ft" {
+                        if event_type.clone().expect_ascii().expect("test value type") == "withdraw"
+                        {
+                            if data_map
+                                .get("type")
+                                .unwrap()
+                                .clone()
+                                .expect_ascii()
+                                .expect("test value type")
+                                == "ft"
+                            {
                                 return Some((height, data_map.clone()));
                             }
                         }
@@ -4061,9 +4244,12 @@ fn ft_deposit_failure_and_refund_integration_test() {
     let ft_withdrawal_entry = get_ft_withdrawal_entry(
         &l2_rpc_origin,
         withdrawal_height,
-        &user_addr,
+        &user_addr.clone(),
         0,
-        QualifiedContractIdentifier::new(user_addr.into(), ContractName::from("simple-ft")),
+        QualifiedContractIdentifier::new(
+            user_addr.clone().into(),
+            ContractName::try_from("simple-ft").expect("valid test name"),
+        ),
         3,
     );
 
@@ -4083,23 +4269,26 @@ fn ft_deposit_failure_and_refund_integration_test() {
             value: Value::Tuple(
                 TupleData::from_data(vec![
                     (
-                        "type".into(),
+                        "type".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes("ft".to_string().into_bytes()).unwrap(),
                     ),
                     (
-                        "asset-contract".into(),
+                        "asset-contract".try_into().expect("valid test name"),
                         Value::Principal(PrincipalData::Contract(
                             QualifiedContractIdentifier::new(
-                                user_addr.into(),
-                                ContractName::from("simple-ft"),
+                                user_addr.clone().into(),
+                                ContractName::try_from("simple-ft").expect("valid test name"),
                             ),
                         )),
                     ),
                     (
-                        "sender".into(),
-                        Value::Principal(PrincipalData::Standard(user_addr.into())),
+                        "sender".try_into().expect("valid test name"),
+                        Value::Principal(PrincipalData::Standard(user_addr.clone().into())),
                     ),
-                    ("amount".into(), Value::UInt(3)),
+                    (
+                        "amount".try_into().expect("valid test name"),
+                        Value::UInt(3),
+                    ),
                 ])
                 .expect("Failed to create tuple data."),
             ),
@@ -4115,7 +4304,7 @@ fn ft_deposit_failure_and_refund_integration_test() {
         result: Value::err_none(),
         stx_burned: 0,
         contract_analysis: None,
-        execution_cost: ExecutionCost::zero(),
+        execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
     };
@@ -4138,8 +4327,14 @@ fn ft_deposit_failure_and_refund_integration_test() {
         // the sibling's side is the opposite of what PathOrder is set to
         let sib_is_left = Value::Bool(sib.order == MerklePathOrder::Right);
         let curr_sib_data = vec![
-            (ClarityName::from("hash"), sib_hash),
-            (ClarityName::from("is-left-side"), sib_is_left),
+            (
+                ClarityName::try_from("hash").expect("valid test name"),
+                sib_hash,
+            ),
+            (
+                ClarityName::try_from("is-left-side").expect("valid test name"),
+                sib_is_left,
+            ),
         ];
         let sib_tuple = Value::Tuple(TupleData::from_data(curr_sib_data).unwrap());
         ft_sib_data.push(sib_tuple);
@@ -4169,13 +4364,13 @@ fn ft_deposit_failure_and_refund_integration_test() {
         LAYER_1_CHAIN_ID_TESTNET,
         l1_nonce,
         1_000_000,
-        &user_addr,
+        &user_addr.clone(),
         config.burnchain.contract_identifier.name.as_str(),
         "withdraw-ft-asset",
         &[
             Value::Principal(PrincipalData::Contract(ft_contract_id.clone())),
             Value::UInt(3),
-            Value::Principal(user_addr.into()),
+            Value::Principal(user_addr.clone().into()),
             Value::UInt(0),
             Value::UInt(withdrawal_height.into()),
             Value::none(),
@@ -4200,10 +4395,12 @@ fn ft_deposit_failure_and_refund_integration_test() {
     // Check that the user owns the tokens on the L1 chain now
     let res = call_read_only(
         &l1_rpc_origin,
-        &user_addr,
+        &user_addr.clone(),
         "simple-ft",
         "get-balance",
-        vec![Value::Principal(user_addr.into()).serialize_to_hex()],
+        vec![Value::Principal(user_addr.clone().into())
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());
@@ -4226,7 +4423,9 @@ fn ft_deposit_failure_and_refund_integration_test() {
         &user_addr,
         "simple-ft",
         "get-balance",
-        vec![subnet_contract_principal.serialize_to_hex()],
+        vec![subnet_contract_principal
+            .serialize_to_hex()
+            .expect("valid test value")],
     );
     assert!(res.get("cause").is_none());
     assert!(res["okay"].as_bool().unwrap());

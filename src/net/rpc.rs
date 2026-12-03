@@ -35,7 +35,6 @@ use clarity::vm::types::AssetIdentifier;
 use clarity::vm::types::TupleData;
 use rand::prelude::*;
 use rand::thread_rng;
-use rusqlite::{DatabaseName, NO_PARAMS};
 use stacks_common::util::secp256k1::Secp256k1PrivateKey;
 
 use crate::burnchains::Burnchain;
@@ -43,7 +42,7 @@ use crate::burnchains::BurnchainView;
 use crate::burnchains::*;
 use crate::chainstate::burn::db::sortdb::SortitionDB;
 use crate::chainstate::burn::ConsensusHash;
-use crate::chainstate::stacks::db::blocks::CheckError;
+use crate::chainstate::stacks::db::blocks::StaticCheckError;
 use crate::chainstate::stacks::db::{
     blocks::MINIMUM_TX_FEE_RATE_PER_BYTE, StacksChainState, StreamCursor,
 };
@@ -104,15 +103,15 @@ use crate::util_lib::db::Error as db_error;
 use clarity::vm::database::clarity_store::make_contract_hash_key;
 use clarity::vm::types::TraitIdentifier;
 use clarity::vm::{
-    analysis::errors::CheckErrors,
+    analysis::errors::StaticCheckErrorKind,
     costs::{ExecutionCost, LimitedCostTracker},
     database::{
         clarity_store::ContractCommitment, BurnStateDB, ClarityDatabase, ClaritySerializable,
         STXBalance, StoreType,
     },
-    errors::Error as ClarityRuntimeError,
-    errors::Error::Unchecked,
-    errors::InterpreterError,
+    errors::VmExecutionError as ClarityRuntimeError,
+    errors::VmExecutionError::RuntimeCheck as Unchecked,
+    errors::VmInternalError as InterpreterError,
     types::{PrincipalData, QualifiedContractIdentifier, StandardPrincipalData},
     ClarityName, ContractName, SymbolicExpression, Value,
 };
@@ -1122,7 +1121,9 @@ impl ConversationHttp {
     ) -> Result<(), net_error> {
         let response_metadata =
             HttpResponseMetadata::from_http_request_type(req, Some(canonical_stacks_tip_height));
-        let withdrawal_key_bytes = withdrawal_key.serialize_to_vec();
+        let withdrawal_key_bytes = withdrawal_key
+            .serialize_to_vec()
+            .expect("valid withdrawal tuple");
 
         let requested_block = match chainstate
             .index_conn()
@@ -1184,15 +1185,21 @@ impl ConversationHttp {
                 // make the clarity tuple
                 Value::Tuple(
                     TupleData::from_data(vec![
-                        ("hash".into(), withdrawal::buffer_from_hash(sibling_hash)),
-                        ("is-left-side".into(), Value::Bool(is_sibling_left_side)),
+                        (
+                            "hash".try_into().expect("valid Clarity name"),
+                            withdrawal::buffer_from_hash(sibling_hash),
+                        ),
+                        (
+                            "is-left-side".try_into().expect("valid Clarity name"),
+                            Value::Bool(is_sibling_left_side),
+                        ),
                     ])
                     .expect("Failed to construct Clarity repr of merkle tree entry"),
                 )
             })
             .collect();
 
-        let sibling_hashes = match Value::cons_list(tuple_vec, &StacksEpochId::latest()) {
+        let sibling_hashes = match Value::cons_list(tuple_vec, &crate::core::SUBNETS_STACKS_EPOCH) {
             Ok(list) => list,
             Err(_) => {
                 error!("Failed to construct a valid Clarity list type out of withdrawal merkle path";
@@ -1212,9 +1219,24 @@ impl ConversationHttp {
         );
 
         let response = WithdrawalResponse {
-            withdrawal_root: format!("0x{}", withdrawal_root.serialize_to_hex()),
-            withdrawal_leaf_hash: format!("0x{}", withdrawal_leaf_hash.serialize_to_hex()),
-            sibling_hashes: format!("0x{}", sibling_hashes.serialize_to_hex()),
+            withdrawal_root: format!(
+                "0x{}",
+                withdrawal_root
+                    .serialize_to_hex()
+                    .expect("valid Clarity value serialization")
+            ),
+            withdrawal_leaf_hash: format!(
+                "0x{}",
+                withdrawal_leaf_hash
+                    .serialize_to_hex()
+                    .expect("valid Clarity value serialization")
+            ),
+            sibling_hashes: format!(
+                "0x{}",
+                sibling_hashes
+                    .serialize_to_hex()
+                    .expect("valid Clarity value serialization")
+            ),
         };
 
         HttpResponseType::GetWithdrawal(response_metadata, response)
@@ -1241,17 +1263,30 @@ impl ConversationHttp {
             match chainstate.maybe_read_only_clarity_tx(&sortdb.index_conn(), tip, |clarity_tx| {
                 clarity_tx.with_clarity_db_readonly(|clarity_db| {
                     let key = ClarityDatabase::make_key_for_account_balance(&account);
-                    let burn_block_height = clarity_db.get_current_burnchain_block_height() as u64;
+                    let burn_block_height = clarity_db
+                        .get_current_burnchain_block_height()
+                        .expect("stored burn height")
+                        as u64;
                     let v1_unlock_height = clarity_db.get_v1_unlock_height();
-                    let v2_unlock_height = clarity_db.get_v2_unlock_height();
+                    let v2_unlock_height = clarity_db
+                        .get_v2_unlock_height()
+                        .expect("stored unlock height");
+                    let v3_unlock_height = clarity_db
+                        .get_v3_unlock_height()
+                        .expect("stored unlock height");
+                    let v4_unlock_height = clarity_db
+                        .get_v4_unlock_height()
+                        .expect("stored unlock height");
                     let (balance, balance_proof) = if with_proof {
                         clarity_db
-                            .get_with_proof::<STXBalance>(&key)
+                            .get_data_with_proof::<STXBalance>(&key)
+                            .expect("Clarity database read")
                             .map(|(a, b)| (a, Some(format!("0x{}", to_hex(&b)))))
                             .unwrap_or_else(|| (STXBalance::zero(), Some("".into())))
                     } else {
                         clarity_db
-                            .get::<STXBalance>(&key)
+                            .get_data::<STXBalance>(&key)
+                            .expect("Clarity database read")
                             .map(|a| (a, None))
                             .unwrap_or_else(|| (STXBalance::zero(), None))
                     };
@@ -1259,25 +1294,33 @@ impl ConversationHttp {
                     let key = ClarityDatabase::make_key_for_account_nonce(&account);
                     let (nonce, nonce_proof) = if with_proof {
                         clarity_db
-                            .get_with_proof(&key)
+                            .get_data_with_proof(&key)
+                            .expect("Clarity database read")
                             .map(|(a, b)| (a, Some(format!("0x{}", to_hex(&b)))))
                             .unwrap_or_else(|| (0, Some("".into())))
                     } else {
                         clarity_db
-                            .get(&key)
+                            .get_data(&key)
+                            .expect("Clarity database read")
                             .map(|a| (a, None))
                             .unwrap_or_else(|| (0, None))
                     };
 
-                    let unlocked = balance.get_available_balance_at_burn_block(
-                        burn_block_height,
-                        v1_unlock_height,
-                        v2_unlock_height,
-                    );
+                    let unlocked = balance
+                        .get_available_balance_at_burn_block(
+                            burn_block_height,
+                            v1_unlock_height,
+                            v2_unlock_height,
+                            v3_unlock_height,
+                            v4_unlock_height,
+                        )
+                        .expect("valid stored STX balance");
                     let (locked, unlock_height) = balance.get_locked_balance_at_burn_block(
                         burn_block_height,
                         v1_unlock_height,
                         v2_unlock_height,
+                        v3_unlock_height,
+                        v4_unlock_height,
                     );
 
                     let balance = format!("0x{}", to_hex(&unlocked.to_be_bytes()));
@@ -1333,10 +1376,14 @@ impl ConversationHttp {
 
                     let (value_hex, marf_proof): (String, _) = if with_proof {
                         clarity_db
-                            .get_with_proof(&key)
+                            .get_data_with_proof(&key)
+                            .expect("Clarity database read")
                             .map(|(a, b)| (a, Some(format!("0x{}", to_hex(&b)))))?
                     } else {
-                        clarity_db.get(&key).map(|a| (a, None))?
+                        clarity_db
+                            .get_data(&key)
+                            .expect("Clarity database read")
+                            .map(|a| (a, None))?
                     };
 
                     let data = format!("0x{}", value_hex);
@@ -1383,20 +1430,36 @@ impl ConversationHttp {
                         &contract_identifier,
                         map_name,
                         key,
-                    );
+                    )
+                    .expect("serializable map key");
                     let (value_hex, marf_proof): (String, _) = if with_proof {
                         clarity_db
-                            .get_with_proof(&key)
+                            .get_data_with_proof(&key)
+                            .expect("Clarity database read")
                             .map(|(a, b)| (a, Some(format!("0x{}", to_hex(&b)))))
                             .unwrap_or_else(|| {
                                 test_debug!("No value for '{}' in {}", &key, tip);
-                                (Value::none().serialize_to_hex(), Some("".into()))
+                                (
+                                    Value::none()
+                                        .serialize_to_hex()
+                                        .expect("valid Clarity value serialization"),
+                                    Some("".into()),
+                                )
                             })
                     } else {
-                        clarity_db.get(&key).map(|a| (a, None)).unwrap_or_else(|| {
-                            test_debug!("No value for '{}' in {}", &key, tip);
-                            (Value::none().serialize_to_hex(), None)
-                        })
+                        clarity_db
+                            .get_data(&key)
+                            .expect("Clarity database read")
+                            .map(|a| (a, None))
+                            .unwrap_or_else(|| {
+                                test_debug!("No value for '{}' in {}", &key, tip);
+                                (
+                                    Value::none()
+                                        .serialize_to_hex()
+                                        .expect("valid Clarity value serialization"),
+                                    None,
+                                )
+                            })
                     };
 
                     let data = format!("0x{}", value_hex);
@@ -1435,10 +1498,6 @@ impl ConversationHttp {
         let contract_identifier =
             QualifiedContractIdentifier::new(contract_addr.clone().into(), contract_name.clone());
 
-        let args: Vec<_> = args
-            .iter()
-            .map(|x| SymbolicExpression::atom_value(x.clone()))
-            .collect();
         let mainnet = chainstate.mainnet;
         let chain_id = chainstate.chain_id;
         let mut cost_limit = options.read_only_call_limit.clone();
@@ -1447,42 +1506,32 @@ impl ConversationHttp {
 
         let data_opt_res =
             chainstate.maybe_read_only_clarity_tx(&sortdb.index_conn(), tip, |clarity_tx| {
+                use clarity::vm::errors::{ClarityEvalError, RuntimeCheckErrorKind};
                 let epoch = clarity_tx.get_epoch();
                 let cost_track = clarity_tx
-                    .with_clarity_db_readonly(|clarity_db| {
-                        LimitedCostTracker::new_mid_block(
-                            mainnet, chain_id, cost_limit, clarity_db, epoch,
-                        )
+                    .with_clarity_db_readonly(|db| {
+                        LimitedCostTracker::new_mid_block(mainnet, chain_id, cost_limit, db, epoch)
                     })
                     .map_err(|_| {
-                        ClarityRuntimeError::from(InterpreterError::CostContractLoadFailure)
-                    })?;
-
-                let clarity_version = clarity_tx
-                    .with_analysis_db_readonly(|analysis_db| {
-                        analysis_db.get_clarity_version(&contract_identifier)
-                    })
-                    .map_err(|_| {
-                        ClarityRuntimeError::from(CheckErrors::NoSuchContract(
-                            contract_identifier.to_string(),
+                        ClarityEvalError::from(RuntimeCheckErrorKind::CostComputationFailed(
+                            "Could not load costs".into(),
                         ))
                     })?;
-
                 clarity_tx.with_readonly_clarity_env(
                     mainnet,
                     chain_id,
-                    clarity_version,
                     sender.clone(),
                     sponsor.cloned(),
                     cost_track,
-                    |env| {
-                        // we want to execute any function as long as no actual writes are made as
-                        // opposed to be limited to purely calling `define-read-only` functions,
-                        // so use `read_only = false`.  This broadens the number of functions that
-                        // can be called, and also circumvents limitations on `define-read-only`
-                        // functions that can not use `contrac-call?`, even when calling other
-                        // read-only functions
-                        env.execute_contract(&contract_identifier, function.as_str(), &args, false)
+                    |env, context| {
+                        env.execute_contract(
+                            context,
+                            &contract_identifier,
+                            function.as_str(),
+                            args.to_vec(),
+                            false,
+                        )
+                        .map_err(ClarityEvalError::from)
                     },
                 )
             });
@@ -1492,23 +1541,25 @@ impl ConversationHttp {
                 response_metadata,
                 CallReadOnlyResponse {
                     okay: true,
-                    result: Some(format!("0x{}", data.serialize_to_hex())),
+                    result: Some(format!(
+                        "0x{}",
+                        data.serialize_to_hex()
+                            .expect("valid Clarity value serialization")
+                    )),
                     cause: None,
                 },
             ),
             Ok(Some(Err(e))) => match e {
-                Unchecked(CheckErrors::CostBalanceExceeded(actual_cost, _))
-                    if actual_cost.write_count > 0 =>
-                {
-                    HttpResponseType::CallReadOnlyFunction(
-                        response_metadata,
-                        CallReadOnlyResponse {
-                            okay: false,
-                            result: None,
-                            cause: Some("NotReadOnly".to_string()),
-                        },
-                    )
-                }
+                clarity::vm::errors::ClarityEvalError::Vm(Unchecked(
+                    clarity::vm::errors::RuntimeCheckErrorKind::CostBalanceExceeded(actual_cost, _),
+                )) if actual_cost.write_count > 0 => HttpResponseType::CallReadOnlyFunction(
+                    response_metadata,
+                    CallReadOnlyResponse {
+                        okay: false,
+                        result: None,
+                        cause: Some("NotReadOnly".to_string()),
+                    },
+                ),
                 _ => HttpResponseType::CallReadOnlyFunction(
                     response_metadata,
                     CallReadOnlyResponse {
@@ -1550,11 +1601,13 @@ impl ConversationHttp {
                     let source = db.get_contract_src(&contract_identifier)?;
                     let contract_commit_key = make_contract_hash_key(&contract_identifier);
                     let (contract_commit, proof) = if with_proof {
-                        db.get_with_proof::<ContractCommitment>(&contract_commit_key)
+                        db.get_data_with_proof::<ContractCommitment>(&contract_commit_key)
+                            .expect("Clarity database read")
                             .map(|(a, b)| (a, Some(format!("0x{}", to_hex(&b)))))
                             .expect("BUG: obtained source, but couldn't get contract commit")
                     } else {
-                        db.get::<ContractCommitment>(&contract_commit_key)
+                        db.get_data::<ContractCommitment>(&contract_commit_key)
+                            .expect("Clarity database read")
                             .map(|a| (a, None))
                             .expect("BUG: obtained source, but couldn't get contract commit")
                     };
@@ -1601,19 +1654,22 @@ impl ConversationHttp {
         let response =
             match chainstate.maybe_read_only_clarity_tx(&sortdb.index_conn(), tip, |clarity_tx| {
                 clarity_tx.with_clarity_db_readonly(|db| {
-                    let analysis = db.load_contract_analysis(&contract_identifier)?;
+                    let analysis = db
+                        .load_contract_analysis(&contract_identifier)
+                        .expect("stored contract analysis")?;
                     if analysis.implemented_traits.contains(trait_id) {
                         Some(GetIsTraitImplementedResponse {
                             is_implemented: true,
                         })
                     } else {
-                        let trait_defining_contract =
-                            db.load_contract_analysis(&trait_id.contract_identifier)?;
+                        let trait_defining_contract = db
+                            .load_contract_analysis(&trait_id.contract_identifier)
+                            .expect("stored trait analysis")?;
                         let trait_definition =
                             trait_defining_contract.get_defined_trait(&trait_id.name)?;
                         let is_implemented = analysis
                             .check_trait_compliance(
-                                &StacksEpochId::Epoch21,
+                                &crate::core::SUBNETS_STACKS_EPOCH,
                                 trait_id,
                                 trait_definition,
                             )
@@ -1662,7 +1718,9 @@ impl ConversationHttp {
             match chainstate.maybe_read_only_clarity_tx(&sortdb.index_conn(), tip, |clarity_tx| {
                 let epoch = clarity_tx.get_epoch();
                 clarity_tx.with_analysis_db_readonly(|db| {
-                    let contract = db.load_contract(&contract_identifier, &epoch)?;
+                    let contract = db
+                        .load_contract(&contract_identifier, &epoch)
+                        .expect("stored contract analysis")?;
                     contract.contract_interface
                 })
             }) {
@@ -1889,7 +1947,7 @@ impl ConversationHttp {
                     }
                 }
             }
-            TipRequest::SpecificTip(tip) => Ok(Some(*tip).clone()),
+            TipRequest::SpecificTip(tip) => Ok(Some(tip.clone())),
             TipRequest::UseLatestAnchoredTip => match chainstate.get_stacks_chain_tip(sortdb)? {
                 Some(tip) => Ok(Some(StacksBlockHeader::make_index_block_hash(
                     &tip.consensus_hash,
@@ -2292,7 +2350,7 @@ impl ConversationHttp {
 
         debug!(
             "Begin mempool query";
-            "page_id" => %page_id.map(|txid| format!("{}", &txid)).unwrap_or("(none".to_string()),
+            "page_id" => %page_id.as_ref().map(|txid| format!("{}", &txid)).unwrap_or("(none".to_string()),
             "block_height" => height,
             "max_txs" => max_txs
         );
@@ -3736,7 +3794,7 @@ mod test {
             "94c319327cc5cd04da7147d32d836eb2e4c44f4db39aa5ede7314a761183d0c701",
         )
         .unwrap();
-        let microblock_privkey = StacksPrivateKey::new();
+        let microblock_privkey = StacksPrivateKey::random();
         let microblock_pubkeyhash =
             Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
 
@@ -3860,7 +3918,7 @@ mod test {
         let tip =
             SortitionDB::get_canonical_burn_chain_tip(&peer_1.sortdb.as_ref().unwrap().conn())
                 .unwrap();
-        let mut anchor_cost = ExecutionCost::zero();
+        let mut anchor_cost = ExecutionCost::ZERO;
         let mut anchor_size = 0;
 
         // make a block and a microblock.
@@ -3893,7 +3951,7 @@ mod test {
                     &parent_tip,
                     vrf_proof,
                     tip.total_burn,
-                    microblock_pubkeyhash,
+                    microblock_pubkeyhash.clone(),
                 )
                 .unwrap();
                 let (anchored_block, anchored_block_size, anchored_block_cost) =
@@ -3993,12 +4051,12 @@ mod test {
         let mut mempool = peer_2.mempool.take().unwrap();
         let mut mempool_tx = mempool.tx_begin().unwrap();
         for i in 0..10 {
-            let pk = StacksPrivateKey::new();
+            let pk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
                 1,
-                &vec![StacksPublicKey::from_private(&StacksPrivateKey::new())],
+                &vec![StacksPublicKey::from_private(&StacksPrivateKey::random())],
             )
             .unwrap();
             let mut tx = StacksTransaction {
@@ -5683,8 +5741,11 @@ mod test {
                     "hello-world".try_into().unwrap(),
                     "unit-map".try_into().unwrap(),
                     Value::Tuple(
-                        TupleData::from_data(vec![("account".into(), Value::Principal(principal))])
-                            .unwrap(),
+                        TupleData::from_data(vec![(
+                            "account".try_into().expect("valid test name"),
+                            Value::Principal(principal),
+                        )])
+                        .unwrap(),
                     ),
                     TipRequest::UseLatestAnchoredTip,
                     false,
@@ -5702,8 +5763,11 @@ mod test {
                         assert_eq!(
                             Value::try_deserialize_hex_untyped(&data.data).unwrap(),
                             Value::some(Value::Tuple(
-                                TupleData::from_data(vec![("units".into(), Value::Int(123))])
-                                    .unwrap()
+                                TupleData::from_data(vec![(
+                                    "units".try_into().expect("valid test name"),
+                                    Value::Int(123)
+                                )])
+                                .unwrap()
                             ))
                             .unwrap()
                         );
@@ -5752,8 +5816,11 @@ mod test {
                     "hello-world".try_into().unwrap(),
                     "unit-map".try_into().unwrap(),
                     Value::Tuple(
-                        TupleData::from_data(vec![("account".into(), Value::Principal(principal))])
-                            .unwrap(),
+                        TupleData::from_data(vec![(
+                            "account".try_into().expect("valid test name"),
+                            Value::Principal(principal),
+                        )])
+                        .unwrap(),
                     ),
                     TipRequest::SpecificTip(unconfirmed_tip),
                     false,
@@ -5771,8 +5838,11 @@ mod test {
                         assert_eq!(
                             Value::try_deserialize_hex_untyped(&data.data).unwrap(),
                             Value::some(Value::Tuple(
-                                TupleData::from_data(vec![("units".into(), Value::Int(1))])
-                                    .unwrap()
+                                TupleData::from_data(vec![(
+                                    "units".try_into().expect("valid test name"),
+                                    Value::Int(1)
+                                )])
+                                .unwrap()
                             ))
                             .unwrap()
                         );
@@ -5811,8 +5881,11 @@ mod test {
                     "hello-world".try_into().unwrap(),
                     "unit-map".try_into().unwrap(),
                     Value::Tuple(
-                        TupleData::from_data(vec![("account".into(), Value::Principal(principal))])
-                            .unwrap(),
+                        TupleData::from_data(vec![(
+                            "account".try_into().expect("valid test name"),
+                            Value::Principal(principal),
+                        )])
+                        .unwrap(),
                     ),
                     TipRequest::UseLatestAnchoredTip,
                     false,
@@ -5830,8 +5903,11 @@ mod test {
                         assert_eq!(
                             Value::try_deserialize_hex_untyped(&data.data).unwrap(),
                             Value::some(Value::Tuple(
-                                TupleData::from_data(vec![("units".into(), Value::Int(1))])
-                                    .unwrap()
+                                TupleData::from_data(vec![(
+                                    "units".try_into().expect("valid test name"),
+                                    Value::Int(1)
+                                )])
+                                .unwrap()
                             ))
                             .unwrap()
                         );

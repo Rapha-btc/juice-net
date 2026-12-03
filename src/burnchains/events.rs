@@ -70,6 +70,9 @@ pub struct NewBlockTxEvent {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NewBlock {
     pub block_height: u64,
+    /// Nakamoto anchor timestamp; Bitcoin burn time can repeat within a tenure.
+    #[serde(default)]
+    pub block_time: Option<u64>,
     pub burn_block_time: u64,
     #[serde(serialize_with = "ser_as_hexstr")]
     #[serde(deserialize_with = "deser_stacks_block_id")]
@@ -111,7 +114,11 @@ where
     S: Serializer,
 {
     let byte_serialization = value.serialize_to_vec();
-    let string_value = to_hex(byte_serialization.as_slice());
+    let string_value = to_hex(
+        byte_serialization
+            .map_err(serde::ser::Error::custom)?
+            .as_slice(),
+    );
     s.serialize_str(&string_value)
 }
 
@@ -142,7 +149,7 @@ where
     D: Deserializer<'de>,
 {
     let str_val = String::deserialize(deser)?;
-    match str_val.get(2..) {
+    match str_val.strip_prefix("0x") {
         Some(hex) => Txid::from_hex(hex).map_err(DeserError::custom),
         None => Err(DeserError::custom(HexError::BadLength(2))),
     }
@@ -154,7 +161,7 @@ where
     D: Deserializer<'de>,
 {
     let str_val = String::deserialize(deser)?;
-    match str_val.get(2..) {
+    match str_val.strip_prefix("0x") {
         Some(hex) => StacksBlockId::from_hex(hex).map_err(DeserError::custom),
         None => Err(DeserError::custom(HexError::BadLength(2))),
     }
@@ -228,10 +235,10 @@ impl StacksSubnetOp {
                     .map_err(|_| "No 'block-commit' field in Clarity tuple")?;
                 let block_commit =
                     if let ClarityValue::Sequence(SequenceData::Buffer(buff_data)) = block_commit {
-                        if u32::from(buff_data.len()) != 32 {
+                        if buff_data.data.len() != 32 {
                             Err(format!(
                                 "Expected 'block-commit' type to be length 32, found {}",
-                                buff_data.len()
+                                buff_data.data.len()
                             ))
                         } else {
                             let mut buff = [0; 32];
@@ -248,10 +255,10 @@ impl StacksSubnetOp {
                     if let ClarityValue::Sequence(SequenceData::Buffer(buff_data)) =
                         withdrawal_merkle_root
                     {
-                        if u32::from(buff_data.len()) != 32 {
+                        if buff_data.data.len() != 32 {
                             Err(format!(
                                 "Expected 'withdrawal-root' type to be length 32, found {}",
-                                buff_data.len()
+                                buff_data.data.len()
                             ))
                         } else {
                             let mut buff = [0; 32];
@@ -277,7 +284,8 @@ impl StacksSubnetOp {
                     .get("asset-type")
                     .map_err(|_| "No 'asset-type' field in Clarity tuple")?
                     .clone()
-                    .expect_ascii();
+                    .expect_ascii()
+                    .expect("validated Clarity value");
                 let asset_type = asset_type_string.parse().map_err(|_| {
                     format!(
                         "Expected 'asset-type' to be a valid asset type, found '{}'",
@@ -288,7 +296,8 @@ impl StacksSubnetOp {
                     .get("l1-contract")
                     .map_err(|_| "No 'l1-contract' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l1_contract_id = if let PrincipalData::Contract(id) = l1_contract {
                     Ok(id)
                 } else {
@@ -298,7 +307,8 @@ impl StacksSubnetOp {
                     .get("l2-contract")
                     .map_err(|_| "No 'l2-contract' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l2_contract_id = if let PrincipalData::Contract(id) = l2_contract {
                     Ok(id)
                 } else {
@@ -322,12 +332,14 @@ impl StacksSubnetOp {
                     .get("amount")
                     .map_err(|_| "No 'amount' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 let sender = tuple
                     .get("sender")
                     .map_err(|_| "No 'sender' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
 
                 Ok(Self {
                     txid,
@@ -342,7 +354,8 @@ impl StacksSubnetOp {
                     .get("l1-contract-id")
                     .map_err(|_| "No 'l1-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l1_contract_id = if let PrincipalData::Contract(id) = l1_contract_id {
                     Ok(id)
                 } else {
@@ -352,22 +365,26 @@ impl StacksSubnetOp {
                     .get("ft-name")
                     .map_err(|_| "No 'ft-name' field in Clarity tuple")?
                     .clone()
-                    .expect_ascii();
+                    .expect_ascii()
+                    .expect("validated Clarity value");
                 let amount = tuple
                     .get("ft-amount")
                     .map_err(|_| "No 'ft-amount' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 let sender = tuple
                     .get("sender")
                     .map_err(|_| "No 'sender' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let subnet_contract_id = tuple
                     .get("subnet-contract-id")
                     .map_err(|_| "No 'subnet-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let subnet_contract_id = if let PrincipalData::Contract(id) = subnet_contract_id {
                     Ok(id)
                 } else {
@@ -394,7 +411,8 @@ impl StacksSubnetOp {
                     .get("l1-contract-id")
                     .map_err(|_| "No 'l1-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l1_contract_id = if let PrincipalData::Contract(id) = l1_contract_id {
                     Ok(id)
                 } else {
@@ -404,17 +422,20 @@ impl StacksSubnetOp {
                     .get("nft-id")
                     .map_err(|_| "No 'nft-id' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 let sender = tuple
                     .get("sender")
                     .map_err(|_| "No 'sender' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let subnet_contract_id = tuple
                     .get("subnet-contract-id")
                     .map_err(|_| "No 'subnet-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let subnet_contract_id = if let PrincipalData::Contract(id) = subnet_contract_id {
                     Ok(id)
                 } else {
@@ -439,12 +460,14 @@ impl StacksSubnetOp {
                     .get("amount")
                     .map_err(|_| "No 'amount' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 let recipient = tuple
                     .get("recipient")
                     .map_err(|_| "No 'recipient' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
 
                 Ok(Self {
                     txid,
@@ -459,12 +482,14 @@ impl StacksSubnetOp {
                     .get("ft-amount")
                     .map_err(|_| "No 'ft-amount' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 let l1_contract_id = tuple
                     .get("l1-contract-id")
                     .map_err(|_| "No 'l1-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l1_contract_id = if let PrincipalData::Contract(id) = l1_contract_id {
                     Ok(id)
                 } else {
@@ -474,12 +499,14 @@ impl StacksSubnetOp {
                     .get("ft-name")
                     .map_err(|_| "No 'ft-name' field in Clarity tuple")?
                     .clone()
-                    .expect_ascii();
+                    .expect_ascii()
+                    .expect("validated Clarity value");
                 let recipient = tuple
                     .get("recipient")
                     .map_err(|_| "No 'recipient' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 Ok(Self {
                     txid,
                     event_index,
@@ -498,13 +525,15 @@ impl StacksSubnetOp {
                     .get("nft-id")
                     .map_err(|_| "No 'nft-id' field in Clarity tuple")?
                     .clone()
-                    .expect_u128();
+                    .expect_u128()
+                    .expect("validated Clarity value");
                 // check that this is a valid way of getting the ID of the L1 contract.
                 let l1_contract_id = tuple
                     .get("l1-contract-id")
                     .map_err(|_| "No 'l1-contract-id' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
                 let l1_contract_id = if let PrincipalData::Contract(id) = l1_contract_id {
                     Ok(id)
                 } else {
@@ -514,7 +543,8 @@ impl StacksSubnetOp {
                     .get("recipient")
                     .map_err(|_| "No 'recipient' field in Clarity tuple")?
                     .clone()
-                    .expect_principal();
+                    .expect_principal()
+                    .expect("validated Clarity value");
 
                 Ok(Self {
                     txid,
@@ -547,6 +577,7 @@ impl StacksSubnetBlock {
             parent_index_block_hash,
             block_height,
             burn_block_time,
+            block_time,
             ..
         } = b;
 
@@ -606,7 +637,7 @@ impl StacksSubnetBlock {
             current_block: index_block_hash,
             parent_block: parent_index_block_hash,
             block_height,
-            burn_block_time,
+            burn_block_time: block_time.unwrap_or(burn_block_time),
             ops,
         }
     }

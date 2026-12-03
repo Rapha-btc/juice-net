@@ -33,7 +33,6 @@ use rusqlite::OptionalExtension;
 use rusqlite::Row;
 use rusqlite::Rows;
 use rusqlite::Transaction;
-use rusqlite::NO_PARAMS;
 
 use siphasher::sip::SipHasher; // this is SipHash-2-4
 
@@ -270,10 +269,10 @@ impl MemPoolTxMetadata {
     pub fn get_unknown_nonces(&self) -> Vec<StacksAddress> {
         let mut needs_nonces = vec![];
         if self.last_known_origin_nonce.is_none() {
-            needs_nonces.push(self.origin_address);
+            needs_nonces.push(self.origin_address.clone());
         }
         if self.last_known_sponsor_nonce.is_none() {
-            needs_nonces.push(self.sponsor_address);
+            needs_nonces.push(self.sponsor_address.clone());
         }
         needs_nonces
     }
@@ -898,9 +897,7 @@ fn db_get_nonce(conn: &DBConn, address: &StacksAddress) -> Result<Option<u64>, d
 pub fn db_get_all_nonces(conn: &DBConn) -> Result<Vec<(StacksAddress, u64)>, db_error> {
     let sql = "SELECT * FROM nonces";
     let mut stmt = conn.prepare(&sql).map_err(|e| db_error::SqliteError(e))?;
-    let mut iter = stmt
-        .query(NO_PARAMS)
-        .map_err(|e| db_error::SqliteError(e))?;
+    let mut iter = stmt.query([]).map_err(|e| db_error::SqliteError(e))?;
     let mut ret = vec![];
     while let Ok(Some(row)) = iter.next() {
         let addr = StacksAddress::from_column(row, "address")?;
@@ -1032,7 +1029,7 @@ impl MemPoolDB {
         let version = conn
             .query_row(
                 "SELECT MAX(version) FROM schema_version",
-                rusqlite::NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
                 |row| row.get(0),
             )
             .optional()?;
@@ -1216,7 +1213,7 @@ impl MemPoolDB {
 
     pub fn reset_nonce_cache(&mut self) -> Result<(), db_error> {
         let sql = "DELETE FROM nonces";
-        self.db.execute(sql, rusqlite::NO_PARAMS)?;
+        self.db.execute(sql, &[] as &[&dyn rusqlite::ToSql])?;
         Ok(())
     }
 
@@ -1376,7 +1373,7 @@ impl MemPoolDB {
             .prepare(&sql)
             .map_err(|err| Error::SqliteError(err))?;
         let mut null_iterator = query_stmt_null
-            .query(NO_PARAMS)
+            .query([])
             .map_err(|err| Error::SqliteError(err))?;
 
         let sql = "
@@ -1390,7 +1387,7 @@ impl MemPoolDB {
             .prepare(&sql)
             .map_err(|err| Error::SqliteError(err))?;
         let mut fee_iterator = query_stmt_fee
-            .query(NO_PARAMS)
+            .query([])
             .map_err(|err| Error::SqliteError(err))?;
 
         loop {
@@ -1520,9 +1517,9 @@ impl MemPoolDB {
             };
             debug!("Consider mempool transaction";
                            "txid" => %consider.tx.tx.txid(),
-                           "origin_addr" => %consider.tx.metadata.origin_address,
+                           "origin_addr" => %consider.tx.metadata.origin_address.clone(),
                            "origin_nonce" => candidate.origin_nonce,
-                           "sponsor_addr" => %consider.tx.metadata.sponsor_address,
+                           "sponsor_addr" => %consider.tx.metadata.sponsor_address.clone(),
                            "sponsor_nonce" => candidate.sponsor_nonce,
                            "accept_time" => consider.tx.metadata.accept_time,
                            "tx_fee" => consider.tx.metadata.tx_fee,
@@ -1537,7 +1534,7 @@ impl MemPoolDB {
                         TransactionEvent::Success(_) => {
                             // Bump nonces in the cache for the executed transaction
                             let stored = nonce_cache.update(
-                                consider.tx.metadata.origin_address,
+                                consider.tx.metadata.origin_address.clone(),
                                 expected_origin_nonce + 1,
                                 self.conn(),
                             );
@@ -1545,14 +1542,14 @@ impl MemPoolDB {
                                 Self::save_nonce_for_retry(
                                     &mut retry_store,
                                     settings.nonce_cache_size,
-                                    consider.tx.metadata.origin_address,
+                                    consider.tx.metadata.origin_address.clone(),
                                     expected_origin_nonce + 1,
                                 );
                             }
 
                             if consider.tx.tx.auth.is_sponsored() {
                                 let stored = nonce_cache.update(
-                                    consider.tx.metadata.sponsor_address,
+                                    consider.tx.metadata.sponsor_address.clone(),
                                     expected_sponsor_nonce + 1,
                                     self.conn(),
                                 );
@@ -1560,7 +1557,7 @@ impl MemPoolDB {
                                     Self::save_nonce_for_retry(
                                         &mut retry_store,
                                         settings.nonce_cache_size,
-                                        consider.tx.metadata.sponsor_address,
+                                        consider.tx.metadata.sponsor_address.clone(),
                                         expected_sponsor_nonce + 1,
                                     );
                                 }
@@ -1647,7 +1644,7 @@ impl MemPoolDB {
     #[cfg(test)]
     pub fn get_all_txs(conn: &DBConn) -> Result<Vec<MemPoolTxInfo>, db_error> {
         let sql = "SELECT * FROM mempool";
-        let rows = query_rows::<MemPoolTxInfo, _>(conn, &sql, NO_PARAMS)?;
+        let rows = query_rows::<MemPoolTxInfo, _>(conn, &sql, &[] as &[&dyn rusqlite::ToSql])?;
         Ok(rows)
     }
 
@@ -2155,7 +2152,8 @@ impl MemPoolDB {
     #[cfg(test)]
     pub fn dump_txs(&self) {
         let sql = "SELECT * FROM mempool";
-        let txs: Vec<MemPoolTxMetadata> = query_rows(&self.db, sql, NO_PARAMS).unwrap();
+        let txs: Vec<MemPoolTxMetadata> =
+            query_rows(&self.db, sql, &[] as &[&dyn rusqlite::ToSql]).unwrap();
 
         eprintln!("{:#?}", txs);
     }
@@ -2184,12 +2182,14 @@ impl MemPoolDB {
     /// Find maximum height represented in the mempool
     pub fn get_max_height(conn: &DBConn) -> Result<Option<u64>, db_error> {
         let sql = "SELECT 1 FROM mempool WHERE height >= 0";
-        let count = query_rows::<i64, _>(conn, sql, NO_PARAMS)?.len();
+        let count = query_rows::<i64, _>(conn, sql, &[] as &[&dyn rusqlite::ToSql])?.len();
         if count == 0 {
             Ok(None)
         } else {
             let sql = "SELECT MAX(height) FROM mempool";
-            Ok(Some(query_int(conn, sql, NO_PARAMS)? as u64))
+            Ok(Some(
+                query_int(conn, sql, &[] as &[&dyn rusqlite::ToSql])? as u64
+            ))
         }
     }
 

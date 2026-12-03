@@ -19,7 +19,7 @@ use std::fmt;
 use rusqlite::types::ToSql;
 use rusqlite::Row;
 use rusqlite::Transaction;
-use rusqlite::{Connection, OpenFlags, NO_PARAMS};
+use rusqlite::{Connection, OpenFlags};
 
 use std::convert::From;
 use std::convert::TryFrom;
@@ -124,6 +124,7 @@ impl fmt::Display for LocalPeer {
             &self.addrbytes.to_socketaddr(self.port),
             &self
                 .public_ip_address
+                .clone()
                 .map(|(ref addrbytes, ref port)| addrbytes.to_socketaddr(*port))
         )
     }
@@ -138,6 +139,7 @@ impl fmt::Debug for LocalPeer {
             &self.addrbytes.to_socketaddr(self.port),
             &self
                 .public_ip_address
+                .clone()
                 .map(|(ref addrbytes, ref port)| addrbytes.to_socketaddr(*port))
         )
     }
@@ -153,7 +155,7 @@ impl LocalPeer {
         key_expire: u64,
         data_url: UrlString,
     ) -> LocalPeer {
-        let mut pkey = privkey.unwrap_or(Secp256k1PrivateKey::new());
+        let mut pkey = privkey.unwrap_or(Secp256k1PrivateKey::random());
         pkey.set_compress_public(true);
 
         let mut rng = thread_rng();
@@ -478,14 +480,20 @@ impl PeerDB {
     }
 
     fn reset_denies<'a>(tx: &mut Transaction<'a>) -> Result<(), db_error> {
-        tx.execute("UPDATE frontier SET denied = 0", NO_PARAMS)
-            .map_err(db_error::SqliteError)?;
+        tx.execute(
+            "UPDATE frontier SET denied = 0",
+            &[] as &[&dyn rusqlite::ToSql],
+        )
+        .map_err(db_error::SqliteError)?;
         Ok(())
     }
 
     fn reset_allows<'a>(tx: &mut Transaction<'a>) -> Result<(), db_error> {
-        tx.execute("UPDATE frontier SET allowed = 0", NO_PARAMS)
-            .map_err(db_error::SqliteError)?;
+        tx.execute(
+            "UPDATE frontier SET allowed = 0",
+            &[] as &[&dyn rusqlite::ToSql],
+        )
+        .map_err(db_error::SqliteError)?;
         Ok(())
     }
 
@@ -655,7 +663,7 @@ impl PeerDB {
     /// Read the local peer record
     pub fn get_local_peer(conn: &DBConn) -> Result<LocalPeer, db_error> {
         let qry = "SELECT * FROM local_peer LIMIT 1".to_string();
-        let rows = query_rows::<LocalPeer, _>(conn, &qry, NO_PARAMS)?;
+        let rows = query_rows::<LocalPeer, _>(conn, &qry, &[] as &[&dyn rusqlite::ToSql])?;
 
         match rows.len() {
             1 => Ok(rows[0].clone()),
@@ -714,7 +722,7 @@ impl PeerDB {
             return Err(db_error::Overflow);
         }
 
-        let new_key = Secp256k1PrivateKey::new();
+        let new_key = Secp256k1PrivateKey::random();
         {
             let mut tx = self.tx_begin()?;
 
@@ -955,8 +963,11 @@ impl PeerDB {
 
     /// clear all initial peers
     fn clear_initial_peers<'a>(tx: &mut Transaction<'a>) -> Result<(), db_error> {
-        tx.execute("UPDATE frontier SET initial = 0", NO_PARAMS)
-            .map_err(db_error::SqliteError)?;
+        tx.execute(
+            "UPDATE frontier SET initial = 0",
+            &[] as &[&dyn rusqlite::ToSql],
+        )
+        .map_err(db_error::SqliteError)?;
 
         Ok(())
     }
@@ -982,7 +993,7 @@ impl PeerDB {
                 addrbytes: peer_addr.clone(),
                 port: peer_port,
             };
-            let empty_key = StacksPublicKey::from_private(&StacksPrivateKey::new());
+            let empty_key = StacksPublicKey::from_private(&StacksPrivateKey::random());
             let mut empty_neighbor = Neighbor::empty(&nk, &empty_key, 0);
 
             empty_neighbor.allowed = allow_deadline as i64;
@@ -1028,7 +1039,7 @@ impl PeerDB {
                 addrbytes: peer_addr.clone(),
                 port: peer_port,
             };
-            let empty_key = StacksPublicKey::from_private(&StacksPrivateKey::new());
+            let empty_key = StacksPublicKey::from_private(&StacksPrivateKey::random());
             let mut empty_neighbor = Neighbor::empty(&nk, &empty_key, 0);
 
             empty_neighbor.denied = deny_deadline as i64;
@@ -1153,7 +1164,7 @@ impl PeerDB {
         let sql_query = format!("SELECT prefix, mask FROM {}", table);
         let mut stmt = conn.prepare(&sql_query)?;
         let rows_res_iter = stmt
-            .query_and_then(NO_PARAMS, |row| {
+            .query_and_then([], |row| {
                 let prefix = PeerAddress::from_column(row, "prefix")?;
                 let mask: u32 = row.get_unwrap("mask");
                 let res: Result<(PeerAddress, u32), db_error> = Ok((prefix, mask));
@@ -1402,13 +1413,13 @@ impl PeerDB {
 
     pub fn get_frontier_size(conn: &DBConn) -> Result<u64, db_error> {
         let qry = "SELECT COUNT(*) FROM frontier".to_string();
-        let count = query_count(conn, &qry, NO_PARAMS)?;
+        let count = query_count(conn, &qry, &[] as &[&dyn rusqlite::ToSql])?;
         Ok(count as u64)
     }
 
     pub fn get_all_peers(conn: &DBConn) -> Result<Vec<Neighbor>, db_error> {
         let qry = "SELECT * FROM frontier ORDER BY addrbytes ASC, port ASC".to_string();
-        let rows = query_rows::<Neighbor, _>(conn, &qry, NO_PARAMS)?;
+        let rows = query_rows::<Neighbor, _>(conn, &qry, &[] as &[&dyn rusqlite::ToSql])?;
         Ok(rows)
     }
 }
@@ -1426,7 +1437,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -1478,7 +1489,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -1560,7 +1571,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -1607,7 +1618,7 @@ mod test {
                     addrbytes: PeerAddress([i as u8; 16]),
                     port: i,
                 },
-                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::new()),
+                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::random()),
                 expire_block: (i + 23456) as u64,
                 last_contact_time: (1552509642 + (i as u64)) as u64,
                 allowed: (now_secs + 600) as i64,
@@ -1627,7 +1638,7 @@ mod test {
                     addrbytes: PeerAddress([i as u8; 16]),
                     port: i,
                 },
-                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::new()),
+                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::random()),
                 expire_block: (i + 23456) as u64,
                 last_contact_time: (1552509642 + (i as u64)) as u64,
                 allowed: 0,
@@ -1659,7 +1670,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &initial_neighbors,
         )
@@ -1709,7 +1720,7 @@ mod test {
                     addrbytes: PeerAddress([i as u8; 16]),
                     port: i,
                 },
-                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::new()),
+                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::random()),
                 expire_block: (i + 23456) as u64,
                 last_contact_time: (1552509642 + (i as u64)) as u64,
                 allowed: -1,
@@ -1730,7 +1741,7 @@ mod test {
                     addrbytes: PeerAddress([i as u8; 16]),
                     port: i,
                 },
-                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::new()),
+                public_key: Secp256k1PublicKey::from_private(&Secp256k1PrivateKey::random()),
                 expire_block: (i + 23456) as u64,
                 last_contact_time: (1552509642 + (i as u64)) as u64,
                 allowed: -1,
@@ -1763,7 +1774,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &initial_neighbors,
         )
@@ -1849,7 +1860,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &asn4_table,
             &vec![],
         )
@@ -1912,7 +1923,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -1955,7 +1966,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -1982,7 +1993,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )
@@ -2114,7 +2125,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![neighbor_1.clone(), neighbor_2.clone()],
         )
@@ -2259,7 +2270,7 @@ mod test {
             0x9abcdef0,
             12345,
             0,
-            "http://foo.com".into(),
+            "http://foo.com".try_into().expect("valid test name"),
             &vec![],
             &vec![neighbor_1.clone(), neighbor_2.clone()],
         )

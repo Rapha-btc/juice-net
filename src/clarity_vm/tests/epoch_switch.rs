@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::InterpreterResult;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -26,7 +27,7 @@ use clarity::vm::analysis::AnalysisDatabase;
 use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, HeadersDB, SqliteConnection,
 };
-use clarity::vm::errors::{InterpreterResult, RuntimeErrorType};
+use clarity::vm::errors::RuntimeError;
 use clarity::vm::test_util::{TEST_BURN_STATE_DB, TEST_HEADER_DB};
 
 use crate::burnchains::PoxConstants;

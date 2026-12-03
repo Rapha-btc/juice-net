@@ -161,7 +161,7 @@ impl Requestable for BlockRequestKey {
         match self.kind {
             BlockRequestKeyKind::Block => HttpRequestType::GetBlock(
                 HttpRequestMetadata::from_host(peer_host, Some(self.canonical_stacks_tip_height)),
-                self.index_block_hash,
+                self.index_block_hash.clone(),
             ),
             BlockRequestKeyKind::ConfirmedMicroblockStream => {
                 HttpRequestType::GetMicroblocksConfirmed(
@@ -169,7 +169,7 @@ impl Requestable for BlockRequestKey {
                         peer_host,
                         Some(self.canonical_stacks_tip_height),
                     ),
-                    self.index_block_hash,
+                    self.index_block_hash.clone(),
                 )
             }
         }

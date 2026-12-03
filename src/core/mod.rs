@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::ASTRules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -50,10 +51,10 @@ pub const LAYER_1_CHAIN_ID_TESTNET: u32 = 0x80000000;
 pub const SUBNET_CHAIN_ID: u32 = 0x55005500;
 
 /// Stacks epoch that we assume in subnets.
-pub const SUBNETS_STACKS_EPOCH: StacksEpochId = StacksEpochId::Epoch21;
+pub const SUBNETS_STACKS_EPOCH: StacksEpochId = StacksEpochId::Epoch40;
 
 // ClarityVersion in use.
-pub const SUBNETS_CLARITY_VERSION: ClarityVersion = ClarityVersion::Clarity2;
+pub const SUBNETS_CLARITY_VERSION: ClarityVersion = ClarityVersion::Clarity6;
 
 // peer version (big-endian)
 // first byte == major network protocol version (currently 0x18)
@@ -72,7 +73,7 @@ pub const PEER_VERSION_EPOCH_2_4: u8 = 0x09;
 
 // this should be updated to the latest network epoch version supported by
 //  this node. this will be checked by the `validate_epochs()` method.
-pub const PEER_NETWORK_EPOCH: u32 = PEER_VERSION_EPOCH_2_4 as u32;
+pub const PEER_NETWORK_EPOCH: u32 = 0x10; // epoch 4.0; do not activate the future epoch 4.1
 
 // set the fourth byte of the peer version
 pub const PEER_VERSION_MAINNET: u32 = PEER_VERSION_MAINNET_MAJOR | PEER_NETWORK_EPOCH;
@@ -97,6 +98,11 @@ pub const MINING_COMMITMENT_WINDOW: u8 = 6;
 //  them again.
 pub const TX_BLOCK_LIMIT_PROPORTION_HEURISTIC: u64 = 20;
 
+#[cfg(not(test))]
+pub const GENESIS_EPOCH: StacksEpochId = SUBNETS_STACKS_EPOCH;
+// The inherited unit suite replays historical epoch schedules. Current-genesis
+// coverage lives in tests/clarity6_parity.rs and the real-node mockstack smoke.
+#[cfg(test)]
 pub const GENESIS_EPOCH: StacksEpochId = StacksEpochId::Epoch20;
 
 /// The number of blocks which will share the block bonus
@@ -193,11 +199,11 @@ pub const AST_RULES_PRECHECK_SIZE: u64 = 752000; // on or about Aug 30 2022
 
 // Block limit for the subnet.
 pub const SUBNET_BLOCK_LIMIT: ExecutionCost = ExecutionCost {
-    write_length: 150_000_000,
-    write_count: 50_000,
-    read_length: 1_000_000_000,
-    read_count: 50_000,
-    runtime: 100_000_000_000,
+    write_length: 15_000_000,
+    write_count: 15_000,
+    read_length: 200_000_000,
+    read_count: 30_000,
+    runtime: 5_000_000_000,
 };
 
 pub const FAULT_DISABLE_MICROBLOCKS_COST_CHECK: &str = "MICROBLOCKS_DISABLE_COST_CHECK";
@@ -215,7 +221,7 @@ pub fn check_fault_injection(fault_name: &str) -> bool {
 }
 
 lazy_static! {
-    pub static ref SUBNET_EPOCHS: [StacksEpoch; 7] = [
+    pub static ref SUBNET_EPOCHS: [StacksEpoch; 14] = [
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
             start_height: 0,
@@ -261,9 +267,58 @@ lazy_static! {
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch24,
             start_height: 0,
-            end_height: STACKS_EPOCH_MAX,
+            end_height: 0,
             block_limit: SUBNET_BLOCK_LIMIT.clone(),
             network_epoch: PEER_VERSION_EPOCH_2_4
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch25,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 10,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch30,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 11,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch31,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 12,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch32,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 13,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch33,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 14,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch34,
+            start_height: 0,
+            end_height: 0,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 15,
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch40,
+            start_height: 0,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: SUBNET_BLOCK_LIMIT.clone(),
+            network_epoch: 16,
         },
     ];
 }
@@ -808,6 +863,13 @@ impl StacksEpochExtension for StacksEpoch {
             StacksEpochId::Epoch22 => StacksEpoch::unit_test_2_2(first_burnchain_height),
             StacksEpochId::Epoch23 => StacksEpoch::unit_test_2_3(first_burnchain_height),
             StacksEpochId::Epoch24 => StacksEpoch::unit_test_2_4(first_burnchain_height),
+            epoch => vec![StacksEpoch {
+                epoch_id: epoch,
+                start_height: 0,
+                end_height: u64::MAX,
+                block_limit: SUBNET_BLOCK_LIMIT,
+                network_epoch: PEER_VERSION_EPOCH_2_1,
+            }],
         }
     }
 

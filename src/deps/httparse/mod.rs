@@ -20,6 +20,7 @@
 // Based on code by Sean McArthur (https://github.com/seanmonstar/httparse)
 
 #![cfg_attr(test, deny(warnings))]
+#![allow(unexpected_cfgs)]
 // we can't upgrade while supporting Rust 1.3
 #![allow(deprecated)]
 #![cfg_attr(httparse_min_2018, allow(rust_2018_idioms))]

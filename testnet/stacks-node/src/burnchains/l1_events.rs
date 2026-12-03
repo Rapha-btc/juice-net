@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use clarity::vm::errors::{Error as ClarityError, RuntimeErrorType as ClarityRuntimeError};
+use clarity::vm::errors::{RuntimeError as ClarityRuntimeError, VmExecutionError as ClarityError};
 use clarity::vm::types::{
     SequenceSubtype, StringSubtype, StringUTF8Length, TupleTypeSignature, TypeSignature,
     Value as ClarityValue,
@@ -81,32 +81,42 @@ impl fmt::Display for ContractVersion {
     }
 }
 
+fn version_utf8(value: ClarityValue) -> Result<String, clarity::vm::errors::ClarityTypeError> {
+    use clarity::vm::errors::ClarityTypeError;
+    use clarity::vm::types::{CharType, SequenceData};
+    match value {
+        ClarityValue::Sequence(SequenceData::String(CharType::UTF8(data))) => {
+            String::from_utf8(data.data.concat()).map_err(|_| ClarityTypeError::InvalidUtf8Encoding)
+        }
+        other => Err(ClarityTypeError::TypeMismatchValue(
+            Box::new(TypeSignature::STRING_UTF8_MIN),
+            Box::new(other),
+        )),
+    }
+}
+
 impl TryFrom<ClarityValue> for ContractVersion {
     type Error = ClarityError;
 
     fn try_from(value: ClarityValue) -> Result<Self, Self::Error> {
-        // FIXME: Clean up this mess. This shouldn't `panic!()` ever!
-        match value {
-            ClarityValue::Tuple(t) => Ok(ContractVersion {
-                major: t.get("major")?.clone().expect_u128(),
-                minor: t.get("minor")?.clone().expect_u128(),
-                patch: t.get("patch")?.clone().expect_u128(),
-                prerelease: t
-                    .get("prerelease")?
-                    .clone()
-                    .expect_optional()
-                    .map(|v| v.expect_ascii()),
-                metadata: t
-                    .get("metadata")?
-                    .clone()
-                    .expect_optional()
-                    .map(|v| v.expect_ascii()),
-            }),
-            _ => Err(ClarityError::Runtime(
-                ClarityRuntimeError::ParseError("Expected Tuple".into()),
-                None,
-            )),
-        }
+        let t = value.expect_tuple()?;
+        Ok(ContractVersion {
+            major: t.get("major")?.clone().expect_u128()?,
+            minor: t.get("minor")?.clone().expect_u128()?,
+            patch: t.get("patch")?.clone().expect_u128()?,
+            prerelease: t
+                .get("prerelease")?
+                .clone()
+                .expect_optional()?
+                .map(version_utf8)
+                .transpose()?,
+            metadata: t
+                .get("metadata")?
+                .clone()
+                .expect_optional()?
+                .map(version_utf8)
+                .transpose()?,
+        })
     }
 }
 
@@ -125,6 +135,7 @@ impl L1Channel {
     pub fn single_block() -> L1Channel {
         L1Channel {
             blocks: Arc::new(Mutex::new(vec![NewBlock {
+                block_time: None,
                 block_height: 0,
                 burn_block_time: 0,
                 index_block_hash: StacksBlockId(make_mock_byte_string_for_first_l1_block()),
@@ -295,8 +306,9 @@ impl L1Controller {
             .send()?;
 
         if res.status().is_success() {
-            let res: String = res.json().unwrap();
-            Txid::from_hex(&res).map_err(|e| Error::RPCError(e.to_string()))
+            let res: String = res.json()?;
+            Txid::from_hex(res.strip_prefix("0x").unwrap_or(&res))
+                .map_err(|e| Error::RPCError(e.to_string()))
         } else {
             Err(Error::RPCError(res.text()?))
         }
@@ -319,7 +331,7 @@ impl L1Controller {
 
         let response = reqwest::blocking::Client::new()
             .post(url)
-            .header("Content-Type", "application/octet-stream")
+            .header("Content-Type", "application/json")
             .json(&body)
             .send()?
             .error_for_status()?
@@ -336,16 +348,25 @@ impl L1Controller {
             .result
             .ok_or(Error::RPCError("Empty result".to_string()))?
             .strip_prefix("0x")
-            .unwrap() // FIXME
+            .ok_or_else(|| Error::RPCError("Clarity RPC result missing 0x prefix".into()))?
             .to_string();
 
         let typesig = TypeSignature::TupleType(
             TupleTypeSignature::try_from(vec![
-                ("major".into(), TypeSignature::UIntType),
-                ("minor".into(), TypeSignature::UIntType),
-                ("patch".into(), TypeSignature::UIntType),
                 (
-                    "prerelease".into(),
+                    "major".try_into().expect("valid Clarity name"),
+                    TypeSignature::UIntType,
+                ),
+                (
+                    "minor".try_into().expect("valid Clarity name"),
+                    TypeSignature::UIntType,
+                ),
+                (
+                    "patch".try_into().expect("valid Clarity name"),
+                    TypeSignature::UIntType,
+                ),
+                (
+                    "prerelease".try_into().expect("valid Clarity name"),
                     TypeSignature::OptionalType(Box::new(TypeSignature::SequenceType(
                         SequenceSubtype::StringType(StringSubtype::UTF8(
                             StringUTF8Length::try_from(64usize).unwrap(),
@@ -353,7 +374,7 @@ impl L1Controller {
                     ))),
                 ),
                 (
-                    "metadata".into(),
+                    "metadata".try_into().expect("valid Clarity name"),
                     TypeSignature::OptionalType(Box::new(TypeSignature::SequenceType(
                         SequenceSubtype::StringType(StringSubtype::UTF8(
                             StringUTF8Length::try_from(64usize).unwrap(),
@@ -568,5 +589,34 @@ impl BurnchainController for L1Controller {
     #[cfg(test)]
     fn bootstrap_chain(&mut self, _blocks_count: u64) {
         todo!()
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use clarity::vm::types::TupleData;
+
+    #[test]
+    fn version_response_accepts_current_schema_and_rejects_bad_types() {
+        fn version(major: ClarityValue) -> ClarityValue {
+            TupleData::from_data(vec![
+                ("major".try_into().unwrap(), major),
+                ("minor".try_into().unwrap(), ClarityValue::UInt(1)),
+                ("patch".try_into().unwrap(), ClarityValue::UInt(0)),
+                ("prerelease".try_into().unwrap(), ClarityValue::none()),
+                ("metadata".try_into().unwrap(), ClarityValue::none()),
+            ])
+            .unwrap()
+            .into()
+        }
+        assert_eq!(
+            ContractVersion::try_from(version(ClarityValue::UInt(4)))
+                .unwrap()
+                .to_string(),
+            "4.1.0"
+        );
+        assert!(ContractVersion::try_from(version(ClarityValue::Bool(true))).is_err());
+        assert!(ContractVersion::try_from(ClarityValue::none()).is_err());
     }
 }

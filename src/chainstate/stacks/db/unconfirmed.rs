@@ -192,7 +192,7 @@ impl UnconfirmedState {
             .get_burn_block_height_for_block(&self.confirmed_chain_tip)
             .expect("BUG: unable to get burn block height based on chain tip");
         let burn_block_timestamp = headers_db
-            .get_burn_block_time_for_block(&self.confirmed_chain_tip)
+            .get_burn_block_time_for_block(&self.confirmed_chain_tip, None)
             .expect("BUG: unable to get burn block timestamp based on chain tip");
 
         let mut last_mblock = self.last_mblock.take();
@@ -203,7 +203,7 @@ impl UnconfirmedState {
         let mut total_burns = 0;
         let mut all_receipts = vec![];
         let mut mined_txs = UnconfirmedTxMap::new();
-        let mut new_cost = ExecutionCost::zero();
+        let mut new_cost = ExecutionCost::ZERO;
         let mut new_bytes = 0;
         let mut num_new_mblocks = 0;
         let mut have_state = self.have_state;
@@ -281,7 +281,7 @@ impl UnconfirmedState {
                 };
 
                 for tx in &mblock.txs {
-                    mined_txs.insert(tx.txid(), (tx.clone(), mblock_hash, seq));
+                    mined_txs.insert(tx.txid(), (tx.clone(), mblock_hash.clone(), seq));
                 }
             }
 
@@ -300,7 +300,7 @@ impl UnconfirmedState {
         // apply injected faults
         if self.disable_cost_check {
             warn!("Fault injection: disabling microblock miner's cost tracking");
-            self.cost_so_far = ExecutionCost::zero();
+            self.cost_so_far = ExecutionCost::ZERO;
         }
         if self.disable_bytes_check {
             warn!("Fault injection: disabling microblock miner's size tracking");
@@ -423,7 +423,7 @@ impl UnconfirmedState {
             };
 
             if trie_exists {
-                Ok(Some(self.unconfirmed_chain_tip))
+                Ok(Some(self.unconfirmed_chain_tip.clone()))
             } else {
                 Ok(None)
             }
@@ -466,7 +466,7 @@ impl StacksChainState {
         anchored_block_id: StacksBlockId,
     ) -> Result<(UnconfirmedState, ProcessedUnconfirmedState), Error> {
         debug!("Make new unconfirmed state off of {}", &anchored_block_id);
-        let mut unconfirmed_state = UnconfirmedState::new(self, anchored_block_id)?;
+        let mut unconfirmed_state = UnconfirmedState::new(self, anchored_block_id.clone())?;
         let processed_unconfirmed_state = unconfirmed_state.refresh(self, burn_dbconn)?;
         debug!(
             "Made new unconfirmed state off of {} (at {})",
@@ -517,7 +517,7 @@ impl StacksChainState {
         }
 
         let (new_unconfirmed_state, processed_unconfirmed_state) =
-            self.make_unconfirmed_state(burn_dbconn, canonical_tip)?;
+            self.make_unconfirmed_state(burn_dbconn, canonical_tip.clone())?;
 
         debug!(
             "Unconfirmed state off of {} reloaded (new unconfirmed tip is {})",
@@ -612,7 +612,7 @@ mod test {
 
     #[test]
     fn test_unconfirmed_refresh_one_microblock_stx_transfer() {
-        let privk = StacksPrivateKey::new();
+        let privk = StacksPrivateKey::random();
         let addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -644,7 +644,7 @@ mod test {
 
         let mut last_block: Option<StacksBlock> = None;
         for tenure_id in 0..num_blocks {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
 
@@ -662,7 +662,7 @@ mod test {
             }
 
             let mut anchor_size = 0;
-            let mut anchor_cost = ExecutionCost::zero();
+            let mut anchor_cost = ExecutionCost::ZERO;
 
             let (burn_ops, stacks_block, _) = peer.make_tenure(
                 |ref mut miner,
@@ -697,7 +697,7 @@ mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
 
@@ -812,7 +812,7 @@ mod test {
                 .chainstate()
                 .with_read_only_unconfirmed_clarity_tx(&sortdb.index_conn(), |clarity_tx| {
                     clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                        clarity_db.get_account_stx_balance(&recv_addr.into())
+                        clarity_db.get_account_stx_balance(&recv_addr.clone().into())
                     })
                 })
                 .unwrap()
@@ -820,7 +820,10 @@ mod test {
             peer.sortdb = Some(sortdb);
 
             // move 1 stx per round
-            assert_eq!(recv_balance.amount_unlocked(), (tenure_id + 1) as u128);
+            assert_eq!(
+                recv_balance.as_ref().unwrap().amount_unlocked(),
+                (tenure_id + 1) as u128
+            );
             let (canonical_burn, canonical_block) =
                 SortitionDB::get_canonical_stacks_chain_tip_hash(peer.sortdb().conn()).unwrap();
 
@@ -829,20 +832,23 @@ mod test {
                 .chainstate()
                 .with_read_only_clarity_tx(&sortdb.index_conn(), &canonical_tip, |clarity_tx| {
                     clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                        clarity_db.get_account_stx_balance(&recv_addr.into())
+                        clarity_db.get_account_stx_balance(&recv_addr.clone().into())
                     })
                 })
                 .unwrap();
             peer.sortdb = Some(sortdb);
 
-            assert_eq!(confirmed_recv_balance.amount_unlocked(), tenure_id as u128);
-            info!("\nrecv_balance: {}\nconfirmed_recv_balance: {}\nblock header {}: {:?}\ntip: {}/{}\n", recv_balance.amount_unlocked(), confirmed_recv_balance.amount_unlocked(), &stacks_block.block_hash(), &stacks_block.header, &canonical_burn, &canonical_block);
+            assert_eq!(
+                confirmed_recv_balance.as_ref().unwrap().amount_unlocked(),
+                tenure_id as u128
+            );
+            info!("\nrecv_balance: {}\nconfirmed_recv_balance: {}\nblock header {}: {:?}\ntip: {}/{}\n", recv_balance.as_ref().unwrap().amount_unlocked(), confirmed_recv_balance.as_ref().unwrap().amount_unlocked(), &stacks_block.block_hash(), &stacks_block.header, &canonical_burn, &canonical_block);
         }
     }
 
     #[test]
     fn test_unconfirmed_refresh_10_microblocks_10_stx_transfers() {
-        let privk = StacksPrivateKey::new();
+        let privk = StacksPrivateKey::random();
         let addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -873,7 +879,7 @@ mod test {
 
         let mut last_block: Option<StacksBlock> = None;
         for tenure_id in 0..num_blocks {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
 
@@ -891,7 +897,7 @@ mod test {
             }
 
             let mut anchor_size = 0;
-            let mut anchor_cost = ExecutionCost::zero();
+            let mut anchor_cost = ExecutionCost::ZERO;
 
             let (burn_ops, stacks_block, _) = peer.make_tenure(
                 |ref mut miner,
@@ -926,7 +932,7 @@ mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
 
@@ -1045,7 +1051,7 @@ mod test {
                     .chainstate()
                     .with_read_only_unconfirmed_clarity_tx(&sortdb.index_conn(), |clarity_tx| {
                         clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                            clarity_db.get_account_stx_balance(&recv_addr.into())
+                            clarity_db.get_account_stx_balance(&recv_addr.clone().into())
                         })
                     })
                     .unwrap()
@@ -1054,7 +1060,7 @@ mod test {
 
                 // move 100 ustx per round -- 10 per mblock
                 assert_eq!(
-                    recv_balance.amount_unlocked(),
+                    recv_balance.as_ref().unwrap().amount_unlocked(),
                     (100 * tenure_id + 10 * (i + 1)) as u128
                 );
                 let (canonical_burn, canonical_block) =
@@ -1065,24 +1071,24 @@ mod test {
                     .chainstate()
                     .with_read_only_clarity_tx(&sortdb.index_conn(), &canonical_tip, |clarity_tx| {
                         clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                            clarity_db.get_account_stx_balance(&recv_addr.into())
+                            clarity_db.get_account_stx_balance(&recv_addr.clone().into())
                         })
                     })
                     .unwrap();
                 peer.sortdb = Some(sortdb);
 
                 assert_eq!(
-                    confirmed_recv_balance.amount_unlocked(),
+                    confirmed_recv_balance.as_ref().unwrap().amount_unlocked(),
                     100 * tenure_id as u128
                 );
-                eprintln!("\nrecv_balance: {}\nconfirmed_recv_balance: {}\nblock header {}: {:?}\ntip: {}/{}\n", recv_balance.amount_unlocked(), confirmed_recv_balance.amount_unlocked(), &stacks_block.block_hash(), &stacks_block.header, &canonical_burn, &canonical_block);
+                eprintln!("\nrecv_balance: {}\nconfirmed_recv_balance: {}\nblock header {}: {:?}\ntip: {}/{}\n", recv_balance.as_ref().unwrap().amount_unlocked(), confirmed_recv_balance.as_ref().unwrap().amount_unlocked(), &stacks_block.block_hash(), &stacks_block.header, &canonical_burn, &canonical_block);
             }
         }
     }
 
     #[test]
     fn test_unconfirmed_refresh_invalid_microblock() {
-        let privk = StacksPrivateKey::new();
+        let privk = StacksPrivateKey::random();
         let addr = StacksAddress::from_public_keys(
             C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
             &AddressHashMode::SerializeP2PKH,
@@ -1122,7 +1128,7 @@ mod test {
         let mut recv_balance = 0;
 
         for tenure_id in 0..num_blocks {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
 
@@ -1140,7 +1146,7 @@ mod test {
             }
 
             let mut anchor_size = 0;
-            let mut anchor_cost = ExecutionCost::zero();
+            let mut anchor_cost = ExecutionCost::ZERO;
 
             let (burn_ops, stacks_block, _) = peer.make_tenure(
                 |ref mut miner,
@@ -1175,7 +1181,7 @@ mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
 
@@ -1343,7 +1349,7 @@ mod test {
             .chainstate()
             .with_read_only_unconfirmed_clarity_tx(&sortdb.index_conn(), |clarity_tx| {
                 clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                    clarity_db.get_account_stx_balance(&recv_addr.into())
+                    clarity_db.get_account_stx_balance(&recv_addr.clone().into())
                 })
             })
             .unwrap()
@@ -1351,6 +1357,9 @@ mod test {
         peer.sortdb = Some(sortdb);
 
         // all valid txs were processed
-        assert_eq!(db_recv_balance.amount_unlocked(), recv_balance);
+        assert_eq!(
+            db_recv_balance.as_ref().unwrap().amount_unlocked(),
+            recv_balance
+        );
     }
 }

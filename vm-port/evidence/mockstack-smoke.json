@@ -1,0 +1,201 @@
+{
+  "address": "ST18F1AHKW194BWQ3CEFDPWVRARA79RBGFEWSDQR8",
+  "chainId": 1426085120,
+  "transactions": [
+    {
+      "label": "deploy sip010",
+      "txid": "0xb116c3e96d01271abaec30dcddda0a94af493e9b114a3dc0c1733ea537d25566",
+      "height": 6,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "deploy sip009",
+      "txid": "0x50ac8d6abc9c2c6383c074d93b4522aba6340937a8f850c697585c5b9417557c",
+      "height": 8,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "deploy c6-probe",
+      "txid": "0x37c64ace1ede1f91e72ace7b518f06f2dab933af12dd50f83548975a00837505",
+      "height": 10,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "deploy nft-probe",
+      "txid": "0x8830457dc0c5a70101cb322324df95f0c66b70cdd1cea870d0628ea9a104ceff",
+      "height": 12,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "deploy trait-router",
+      "txid": "0xd9e4570258671eed30dbd9553bc49f783dfbe7319339de6ba6def239dd935ea7",
+      "height": 14,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.fund",
+      "txid": "0x8ebe901422e4fd69a5dd4f031a33ff4faf06f22405bab7366ead38ff85e63f29",
+      "height": 16,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.send-stx",
+      "txid": "0xca9054797367a4b5c105dc2b25077cf69989610df675dc59e114e02743d35e5e",
+      "height": 18,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.send-stx",
+      "txid": "0xcebf667d93da6df8592478c9ee6283cd57b49ffb52f95ea93027740568d1ddba",
+      "height": 20,
+      "status": "abort_by_response",
+      "result": "(err u0)"
+    },
+    {
+      "label": "c6-probe.send-ft",
+      "txid": "0xc12a0122d93d29d50e492d55e0a5c3344cad3baa9ad128891b03e68bf5c8192b",
+      "height": 22,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.send-ft",
+      "txid": "0xc844c33c517f93b4703f88487c817e955cd619b842f183fee738885364892d17",
+      "height": 24,
+      "status": "abort_by_response",
+      "result": "(err u0)"
+    },
+    {
+      "label": "nft-probe.send-nft",
+      "txid": "0xbfd4884a918ea177062b725b75c2f2f5dbf10c594128a7fabf6c1d00fc7c0bea",
+      "height": 26,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "nft-probe.send-nft",
+      "txid": "0x41ddf08095661b976bad653499555967d6d58558774dd4c61bee424dd968fed4",
+      "height": 28,
+      "status": "abort_by_response",
+      "result": "(err u0)"
+    },
+    {
+      "label": "trait-router.send-ft",
+      "txid": "0x9011c45c6e67b42dc5b2a47b1bce68a5d8e46039524f5d6dfcf72851ad65e6f3",
+      "height": 30,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "trait-router.send-nft",
+      "txid": "0xc482de5197b9422c0dd08a64132a2ca99b227363cc2683fe0109328ef49a0927",
+      "height": 32,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.send-stx",
+      "txid": "0x19ae4bb6e4b96f605045b9e1990b5c023f47a0226b1af0785b5a636e2798b370",
+      "height": 34,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.fund",
+      "txid": "0x10aafe4cb83623280e1db78dc82e09534da157522faffae2d7924918faa9bd30",
+      "height": 36,
+      "status": "abort_by_post_condition",
+      "result": "(ok true)"
+    },
+    {
+      "label": "c6-probe.fund",
+      "txid": "0xc17f844a9f73a73e11d2de69f7ca10430c7071d9b21d6a8ddbae2bad942346f7",
+      "height": 38,
+      "status": "success",
+      "result": "(ok true)"
+    },
+    {
+      "label": "subnet.stx-withdraw?",
+      "txid": "0xb04bad6a5070fd64e04702938c0ae36ae622e82e8f93faee9879cb4eb7433c69",
+      "height": 40,
+      "status": "success",
+      "result": "(ok u40)"
+    }
+  ],
+  "checks": {
+    "sip010SourceSha256": "ec65c083e3da5e4aba13b0809ac9b3370254c15bb76dcc42855b6ece5f0f9311",
+    "sip009SourceSha256": "32efe6bd4f094a0a44a0f7c28060844c25d7e5013eb7282b60638dad8d8b748d",
+    "c6-probeSourceSha256": "e9edf4d32a889859c97b6e2f1f47338bde7f65f8d26fdb3e15efb91fc61cdd9a",
+    "nft-probeSourceSha256": "570bf56afa2d044d387b8feb103da5f4bdc2a8044b9f7c9bc36a200f623d0388",
+    "trait-routerSourceSha256": "5b9a92f3d18acae21830c5d0525d7e1accf3304a8830cbe8741818412a3066f4",
+    "futureVersionRejected": {
+      "error": "transaction rejected",
+      "reason": "SignatureValidation",
+      "reason_data": {
+        "message": "asks for Clarity 7, but current epoch 4.0 only supports up to Clarity 6"
+      },
+      "txid": "fae9b8ecd9111d27ea8e6b2765616046e9bdb2dca85183c56d5a896afac5e46e"
+    },
+    "originatorPostConditions": true,
+    "metadata": "(tuple (chain u1426085120) (contract ST18F1AHKW194BWQ3CEFDPWVRARA79RBGFEWSDQR8.c6-probe) (encoded (some 0x0c0000000208636f6e7472616374061a50f0aa33e05245f2e3639edb7378561474e1707b0863362d70726f6265066865696768740100000000000000000000000000000026)) (height u38) (time u1796267837))",
+    "historical": "(tuple (block (some 0xda25c5eaf41df5fffc874bc27d1d6018a0de79288b093645e5f788e09c3a2a82)) (tenure (some u1796267837)))",
+    "withdrawalProof": {
+      "withdrawal_root": "0x0200000020319f182e483b6d77855e16785aa1aa1bf5d5a356704caa83194da8ba5294b629",
+      "withdrawal_leaf_hash": "0x020000002019ae30b2e8261ec1f36779942614f178e419ccca89e54ee3a280cb07efff936a",
+      "sibling_hashes": "0x0b000000010c000000020468617368020000002019ae30b2e8261ec1f36779942614f178e419ccca89e54ee3a280cb07efff936a0c69732d6c6566742d7369646504"
+    }
+  },
+  "initialInfo": {
+    "peer_version": 402653200,
+    "pox_consensus": "2359fcb1b18854c463433b3140dbe022fb95b6ea",
+    "burn_block_height": 3,
+    "stable_pox_consensus": "ae91f8c8652c9ed68acc5893e621f388c7a117f9",
+    "stable_burn_block_height": 2,
+    "server_version": "subnet-node 0.4.0 (feat/clarity6-vm:850b180+, release build, linux [x86_64])",
+    "network_id": 1426085120,
+    "parent_network_id": 4278190080,
+    "stacks_tip_height": 2,
+    "stacks_tip": "78641445e96728497c0572db6e10d0b0378eb0c15497246d3ac25126365f12f0",
+    "stacks_tip_consensus_hash": "2359fcb1b18854c463433b3140dbe022fb95b6ea",
+    "genesis_chainstate_hash": "74237aa39aa50a83de11a4f53e9d3bb7d43461d1de9873f402e5453ae60bc59b",
+    "unanchored_tip": null,
+    "unanchored_seq": null,
+    "exit_at_block_height": null,
+    "node_public_key": "03187db77a59f1c5f3cfd2296f87ebd7e829226b0f628d9efe4b9f221414e3b967",
+    "node_public_key_hash": "6406666b9d21f83f8cdaecae0039153428a860cf",
+    "l1_subnet_governing_contract": "ST000000000000000000002AMW42H.bridge"
+  },
+  "blockTimeMs": {
+    "count": 56,
+    "median": 510.6501579284668,
+    "p95": 1898.0762958526611
+  },
+  "finalInfo": {
+    "peer_version": 402653200,
+    "pox_consensus": "f8c3e67673ceac7ed4d02c928f0f9910a0dc7d78",
+    "burn_block_height": 59,
+    "stable_pox_consensus": "596f1072c78d689fa26bd3b546e71729cec5fc34",
+    "stable_burn_block_height": 58,
+    "server_version": "subnet-node 0.4.0 (feat/clarity6-vm:850b180+, release build, linux [x86_64])",
+    "network_id": 1426085120,
+    "parent_network_id": 4278190080,
+    "stacks_tip_height": 57,
+    "stacks_tip": "e197a9d76f29c96e6a37632fd2fdb0e52ed1bb7fd7525c636f07381b45b7e64c",
+    "stacks_tip_consensus_hash": "596f1072c78d689fa26bd3b546e71729cec5fc34",
+    "genesis_chainstate_hash": "74237aa39aa50a83de11a4f53e9d3bb7d43461d1de9873f402e5453ae60bc59b",
+    "unanchored_tip": null,
+    "unanchored_seq": null,
+    "exit_at_block_height": null,
+    "node_public_key": "03187db77a59f1c5f3cfd2296f87ebd7e829226b0f628d9efe4b9f221414e3b967",
+    "node_public_key_hash": "6406666b9d21f83f8cdaecae0039153428a860cf",
+    "l1_subnet_governing_contract": "ST000000000000000000002AMW42H.bridge"
+  },
+  "evidence_source": "artifacts/clarity6-smoke-1796267811062189607"
+}

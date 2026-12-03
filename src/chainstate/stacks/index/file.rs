@@ -35,7 +35,7 @@ use std::{cmp, error};
 use rusqlite::{
     types::{FromSql, ToSql},
     Connection, Error as SqliteError, ErrorCode as SqliteErrorCode, OpenFlags, OptionalExtension,
-    Transaction, NO_PARAMS,
+    Transaction,
 };
 
 use crate::chainstate::stacks::index::bits::{
@@ -218,45 +218,12 @@ impl TrieFile {
         Ok(())
     }
 
-    /// Vacuum the database, and set up and tear down the necessary environment variables to
-    /// use same parent directory for scratch space.
-    ///
-    /// Infallible -- any vacuum errors are masked.
+    /// Vacuum after migration without changing process-global environment variables.
+    /// SQLite uses the temporary directory configured when this process started.
+    /// Mutating TMPDIR here races concurrent database opens and corrupts test paths.
     fn post_migrate_vacuum(db: &Connection, db_path: &str) {
-        // set SQLITE_TMPDIR if it isn't set already
-        let mut set_sqlite_tmpdir = false;
-        let mut old_tmpdir_opt = None;
-        if let Some(parent_path) = Path::new(db_path).parent() {
-            if let Err(_) = env::var("SQLITE_TMPDIR") {
-                debug!(
-                    "Sqlite will store temporary migration state in '{}'",
-                    parent_path.display()
-                );
-                env::set_var("SQLITE_TMPDIR", parent_path);
-                set_sqlite_tmpdir = true;
-            }
-
-            // also set TMPDIR
-            old_tmpdir_opt = env::var("TMPDIR").ok();
-            env::set_var("TMPDIR", parent_path);
-        }
-
-        // don't materialize the error; just warn
-        let res = TrieFile::inner_post_migrate_vacuum(db, db_path);
-        if let Err(e) = res {
+        if let Err(e) = TrieFile::inner_post_migrate_vacuum(db, db_path) {
             warn!("Failed to VACUUM the MARF DB post-migration: {:?}", &e);
-        }
-
-        if set_sqlite_tmpdir {
-            debug!("Unset SQLITE_TMPDIR");
-            env::remove_var("SQLITE_TMPDIR");
-        }
-        if let Some(old_tmpdir) = old_tmpdir_opt {
-            debug!("Restore TMPDIR to '{}'", &old_tmpdir);
-            env::set_var("TMPDIR", old_tmpdir);
-        } else {
-            debug!("Unset TMPDIR");
-            env::remove_var("TMPDIR");
         }
     }
 
@@ -445,7 +412,7 @@ impl TrieFile {
     ) -> Result<Vec<(TrieHash, T)>, Error> {
         let mut s =
             db.prepare("SELECT block_hash, external_offset FROM marf_data WHERE unconfirmed = 0 ORDER BY block_hash")?;
-        let rows = s.query_and_then(NO_PARAMS, |row| {
+        let rows = s.query_and_then([], |row| {
             let block_hash: T = row.get_unwrap("block_hash");
             let offset_i64: i64 = row.get_unwrap("external_offset");
             let offset = offset_i64 as u64;

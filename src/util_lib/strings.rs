@@ -29,7 +29,7 @@ use url;
 use stacks_common::codec::Error as codec_error;
 
 use crate::codec::MAX_MESSAGE_LEN;
-use clarity::vm::errors::RuntimeErrorType;
+use clarity::vm::errors::ClarityTypeError;
 use clarity::vm::representations::{
     ClarityName, ContractName, SymbolicExpression, CONTRACT_MAX_NAME_LENGTH,
     CONTRACT_MIN_NAME_LENGTH, MAX_STRING_LEN as CLARITY_MAX_STRING_LENGTH,
@@ -48,10 +48,10 @@ lazy_static! {
 
 guarded_string!(
     UrlString,
-    "UrlString",
     URL_STRING_REGEX,
-    RuntimeErrorType,
-    RuntimeErrorType::BadNameValue
+    u8::MAX,
+    ClarityTypeError,
+    ClarityTypeError::InvalidClarityName
 );
 
 /// printable-ASCII-only string, but encodable.

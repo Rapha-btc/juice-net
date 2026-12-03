@@ -101,6 +101,8 @@ fn l1_get_nonce(l1_rpc_interface: &str, address: &StacksAddress) -> Result<u64, 
     let url = format!("{}/v2/accounts/{}?proof=0", l1_rpc_interface, address);
     let response_json: RpcAccountResponse = reqwest::blocking::get(url)
         .map_err(|e| Error::NonceGetFailure(e.to_string()))?
+        .error_for_status()
+        .map_err(|e| Error::NonceGetFailure(e.to_string()))?
         .json()
         .map_err(|e| Error::NonceGetFailure(e.to_string()))?;
     Ok(response_json.nonce)
@@ -185,8 +187,10 @@ fn calculate_l1_fee_for_transaction(
         warn!("Error getting response from L1 about fee rate: {:?}", &e);
         FeeCalculationError::L1ResponseFailure
     })?;
+    // Current nodes return a distinct HTTP error body when no estimate exists.
+    // Do not deserialize that body as a successful fee-estimate response.
     let json_response: reqwest::Result<RPCFeeEstimateResponse> =
-        res.json::<RPCFeeEstimateResponse>();
+        res.error_for_status().and_then(|response| response.json());
 
     // parse the response and calculate a fee
     compute_fee_from_response_and_transaction(transaction, &json_response)
@@ -270,18 +274,32 @@ impl MultiPartyCommitter {
         .map_err(|_| Error::BadCommitment)?;
 
         let block_data_val = TupleData::from_data(vec![
-            ("block".into(), block_val),
-            ("subnet-block-height".into(), height_val),
-            ("withdrawal-root".into(), withdrawal_root_val),
-            ("target-tip".into(), target_tip_val),
-            ("target-height".into(), target_height_val),
+            ("block".try_into().expect("valid Clarity name"), block_val),
+            (
+                "subnet-block-height"
+                    .try_into()
+                    .expect("valid Clarity name"),
+                height_val,
+            ),
+            (
+                "withdrawal-root".try_into().expect("valid Clarity name"),
+                withdrawal_root_val,
+            ),
+            (
+                "target-tip".try_into().expect("valid Clarity name"),
+                target_tip_val,
+            ),
+            (
+                "target-height".try_into().expect("valid Clarity name"),
+                target_height_val,
+            ),
         ])
         .map_err(|_| Error::BadCommitment)?;
 
         let payload = TransactionContractCall {
             address: contract_addr.into(),
             contract_name,
-            function_name: ClarityName::from("commit-block"),
+            function_name: ClarityName::try_from("commit-block").expect("valid function name"),
             function_args: vec![block_data_val.into(), signatures_val],
         };
 
@@ -329,11 +347,11 @@ impl MultiPartyCommitter {
                 op_signer.get_sk(),
                 nonce,
                 DEFAULT_MINER_COMMITMENT_FEE,
-                committed_block_hash,
+                committed_block_hash.clone(),
                 committed_block_height,
-                target_tip,
+                target_tip.clone(),
                 target_height,
-                withdrawal_merkle_root,
+                withdrawal_merkle_root.clone(),
                 signatures.clone(),
             )
             .map_err(|e| {
@@ -353,11 +371,11 @@ impl MultiPartyCommitter {
             op_signer.get_sk(),
             nonce,
             computed_fee,
-            committed_block_hash,
+            committed_block_hash.clone(),
             committed_block_height,
-            target_tip,
+            target_tip.clone(),
             target_height,
-            withdrawal_merkle_root,
+            withdrawal_merkle_root.clone(),
             signatures,
         )
         .map_err(|e| {
@@ -444,11 +462,11 @@ impl Layer1Committer for MultiPartyCommitter {
         op_signer: &mut BurnchainOpSigner,
     ) -> Result<StacksTransaction, Error> {
         self.make_commit_tx(
-            committed_block_hash,
+            committed_block_hash.clone(),
             committed_block_height,
-            target_tip,
+            target_tip.clone(),
             target_height,
-            withdrawal_merkle_root,
+            withdrawal_merkle_root.clone(),
             signatures,
             op_signer,
         )
@@ -471,11 +489,11 @@ impl Layer1Committer for DirectCommitter {
         op_signer: &mut BurnchainOpSigner,
     ) -> Result<StacksTransaction, Error> {
         self.make_commit_tx(
-            committed_block_hash,
+            committed_block_hash.clone(),
             committed_block_height,
-            target_tip,
+            target_tip.clone(),
             target_height,
-            withdrawal_merkle_root,
+            withdrawal_merkle_root.clone(),
             op_signer,
         )
     }
@@ -516,7 +534,7 @@ impl DirectCommitter {
         let payload = TransactionContractCall {
             address: contract_addr.into(),
             contract_name,
-            function_name: ClarityName::from("commit-block"),
+            function_name: ClarityName::try_from("commit-block").expect("valid function name"),
             function_args: vec![
                 ClarityValue::buff_from(committed_block).map_err(|_| Error::BadCommitment)?,
                 ClarityValue::UInt(committed_block_height.into()),
@@ -569,11 +587,11 @@ impl DirectCommitter {
                 op_signer.get_sk(),
                 nonce,
                 DEFAULT_MINER_COMMITMENT_FEE,
-                committed_block_hash,
+                committed_block_hash.clone(),
                 committed_block_height,
-                target_tip,
+                target_tip.clone(),
                 target_height,
-                withdrawal_merkle_root,
+                withdrawal_merkle_root.clone(),
             )
             .map_err(|e| {
                 error!("Failed to construct contract call operation: {}", e);
@@ -592,11 +610,11 @@ impl DirectCommitter {
             op_signer.get_sk(),
             nonce,
             computed_fee,
-            committed_block_hash,
+            committed_block_hash.clone(),
             committed_block_height,
-            target_tip,
+            target_tip.clone(),
             target_height,
-            withdrawal_merkle_root,
+            withdrawal_merkle_root.clone(),
         )
         .map_err(|e| {
             error!("Failed to construct contract call operation: {}", e);

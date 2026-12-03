@@ -129,6 +129,28 @@ pub trait MarfConnection<T: MarfTrieId> {
         F: FnOnce(&mut TrieStorageConnection<T>) -> R;
 
     fn sqlite_conn(&self) -> &Connection;
+    /// Current Clarity caches SHA-512/256 key paths; do not hash them a second time.
+    fn get_from_hash(
+        &mut self,
+        block_hash: &T,
+        hash: &TrieHash,
+    ) -> Result<Option<MARFValue>, Error> {
+        self.with_conn(|c| MARF::get_by_path(c, block_hash, &TriePath::from_hash(hash)))
+    }
+    fn get_with_proof_from_hash(
+        &mut self,
+        block_hash: &T,
+        hash: &TrieHash,
+    ) -> Result<Option<(MARFValue, TrieMerkleProof<T>)>, Error> {
+        self.with_conn(|c| {
+            let path = TriePath::from_hash(hash);
+            let Some(value) = MARF::get_by_path(c, block_hash, &path)? else {
+                return Ok(None);
+            };
+            let proof = TrieMerkleProof::from_path(c, &path, &value, block_hash)?;
+            Ok(Some((value, proof)))
+        })
+    }
 
     /// Resolve a key from the MARF to a MARFValue with respect to the given block height.
     fn get(&mut self, block_hash: &T, key: &str) -> Result<Option<MARFValue>, Error> {
@@ -1134,11 +1156,16 @@ impl<T: MarfTrieId> MARF<T> {
         block_hash: &T,
         key: &str,
     ) -> Result<Option<MARFValue>, Error> {
+        Self::get_by_path(storage, block_hash, &TriePath::from_key(key))
+    }
+    pub fn get_by_path(
+        storage: &mut TrieStorageConnection<T>,
+        block_hash: &T,
+        path: &TriePath,
+    ) -> Result<Option<MARFValue>, Error> {
         let (cur_block_hash, cur_block_id) = storage.get_cur_block_and_id();
 
-        let path = TriePath::from_key(key);
-
-        let result = MARF::get_path(storage, block_hash, &path).or_else(|e| match e {
+        let result = MARF::get_path(storage, block_hash, path).or_else(|e| match e {
             Error::NotFoundError => Ok(None),
             _ => Err(e),
         });
@@ -1151,7 +1178,7 @@ impl<T: MarfTrieId> MARF<T> {
                     "Failed to re-open {} {:?}: {:?}",
                     &cur_block_hash, cur_block_id, &e
                 );
-                warn!("Result of failed key lookup '{}': {:?}", key, &result);
+                warn!("Result of failed path lookup '{:?}': {:?}", path, &result);
                 e
             })?;
 

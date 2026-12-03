@@ -151,7 +151,7 @@ mod tests {
                 topic: "print".into(),
                 value: Value::Tuple(
                     TupleData::from_data(vec![(
-                        "event".into(),
+                        "event".try_into().expect("valid test name"),
                         Value::string_ascii_from_bytes(name.as_bytes().to_vec()).unwrap(),
                     )])
                     .unwrap(),
@@ -164,6 +164,7 @@ mod tests {
         };
         take_deposits();
         let block = NewBlock {
+            block_time: None,
             block_height: 20,
             burn_block_time: 0,
             index_block_hash: StacksBlockId([20; 32]),
@@ -189,7 +190,7 @@ mod tests {
         next.block_height = 21;
         next.index_block_hash = StacksBlockId([21; 32]);
         assert!(channel.push_block(next.clone()).is_err());
-        next.parent_index_block_hash = block.index_block_hash;
+        next.parent_index_block_hash = block.index_block_hash.clone();
         channel.push_block(next).unwrap();
         assert!(channel.push_block(block).is_err());
         assert_eq!(take_deposits().len(), 1);

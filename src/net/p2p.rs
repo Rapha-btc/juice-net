@@ -2996,7 +2996,7 @@ impl PeerNetwork {
                                         }
                                     } else {
                                         let mut pushed = HashMap::new();
-                                        pushed.insert(index_block_hash, get_epoch_time_secs());
+                                        pushed.insert(index_block_hash.clone(), get_epoch_time_secs());
                                         network.antientropy_microblocks.insert(nk.clone(), pushed);
                                     }
 
@@ -5412,7 +5412,7 @@ mod test {
             0x9abcdef0,
             0,
             23456,
-            "http://test-p2p.com".into(),
+            "http://test-p2p.com".try_into().expect("valid test name"),
             &vec![],
             initial_neighbors,
         )
@@ -5704,7 +5704,7 @@ mod test {
             peer_2_config.connection_opts.mempool_sync_interval = 1;
 
             let num_txs = 10;
-            let pks: Vec<_> = (0..num_txs).map(|_| StacksPrivateKey::new()).collect();
+            let pks: Vec<_> = (0..num_txs).map(|_| StacksPrivateKey::random()).collect();
             let addrs: Vec<_> = pks.iter().map(|pk| to_addr(pk)).collect();
             let initial_balances: Vec<_> = addrs
                 .iter()
@@ -5736,10 +5736,9 @@ mod test {
                 peer_2.process_stacks_epoch_at_tip(&stacks_block, &microblocks);
             }
 
-            let addr = StacksAddress {
-                version: C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
-                bytes: Hash160([0xff; 20]),
-            };
+            let addr =
+                StacksAddress::new(C32_ADDRESS_VERSION_TESTNET_SINGLESIG, Hash160([0xff; 20]))
+                    .expect("valid test address");
 
             // old transactions
             let num_txs = 10;
@@ -5969,7 +5968,7 @@ mod test {
             peer_2_config.connection_opts.mempool_sync_interval = 1;
 
             let num_txs = 1024;
-            let pks: Vec<_> = (0..num_txs).map(|_| StacksPrivateKey::new()).collect();
+            let pks: Vec<_> = (0..num_txs).map(|_| StacksPrivateKey::random()).collect();
             let addrs: Vec<_> = pks.iter().map(|pk| to_addr(pk)).collect();
             let initial_balances: Vec<_> = addrs
                 .iter()
@@ -6001,10 +6000,9 @@ mod test {
                 peer_2.process_stacks_epoch_at_tip(&stacks_block, &microblocks);
             }
 
-            let addr = StacksAddress {
-                version: C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
-                bytes: Hash160([0xff; 20]),
-            };
+            let addr =
+                StacksAddress::new(C32_ADDRESS_VERSION_TESTNET_SINGLESIG, Hash160([0xff; 20]))
+                    .expect("valid test address");
 
             // fill peer 1 with lots of transactions
             let mut txs = HashMap::new();

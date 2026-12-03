@@ -143,8 +143,12 @@ impl StacksChainState {
         principal: &PrincipalData,
     ) -> StacksAccount {
         clarity_tx.with_clarity_db_readonly(|ref mut db| {
-            let stx_balance = db.get_account_stx_balance(principal);
-            let nonce = db.get_account_nonce(principal);
+            let stx_balance = db
+                .get_account_stx_balance(principal)
+                .expect("stored STX balance");
+            let nonce = db
+                .get_account_nonce(principal)
+                .expect("stored account nonce");
             StacksAccount {
                 principal: principal.clone(),
                 stx_balance,
@@ -154,7 +158,10 @@ impl StacksChainState {
     }
 
     pub fn get_nonce<T: ClarityConnection>(clarity_tx: &mut T, principal: &PrincipalData) -> u64 {
-        clarity_tx.with_clarity_db_readonly(|ref mut db| db.get_account_nonce(principal))
+        clarity_tx.with_clarity_db_readonly(|ref mut db| {
+            db.get_account_nonce(principal)
+                .expect("stored account nonce")
+        })
     }
 
     pub fn get_account_ft(
@@ -200,21 +207,21 @@ impl StacksChainState {
     ) {
         clarity_tx
             .with_clarity_db(|ref mut db| {
-                let mut snapshot = db.get_stx_balance_snapshot(principal);
+                let mut snapshot = db.get_stx_balance_snapshot(principal)?;
 
                 // last line of defense: if we don't have sufficient funds, panic.
                 // This should be checked by the block validation logic.
-                if !snapshot.can_transfer(amount as u128) {
+                if !snapshot.can_transfer(amount as u128)? {
                     panic!(
                         "Tried to debit {} from account {} (which only has {})",
                         amount,
                         principal,
-                        snapshot.get_available_balance()
+                        snapshot.get_available_balance()?
                     );
                 }
 
-                snapshot.debit(amount as u128);
-                snapshot.save();
+                snapshot.debit(amount as u128)?;
+                snapshot.save()?;
                 Ok(())
             })
             .expect("FATAL: failed to debit account")
@@ -229,11 +236,11 @@ impl StacksChainState {
     ) {
         clarity_tx
             .with_clarity_db(|ref mut db| {
-                let mut snapshot = db.get_stx_balance_snapshot(principal);
-                snapshot.credit(amount as u128);
+                let mut snapshot = db.get_stx_balance_snapshot(principal)?;
+                snapshot.credit(amount as u128)?;
 
-                let new_balance = snapshot.get_available_balance();
-                snapshot.save();
+                let new_balance = snapshot.get_available_balance()?;
+                snapshot.save()?;
 
                 info!("{} credited: {} uSTX", principal, new_balance);
                 Ok(())
@@ -249,9 +256,9 @@ impl StacksChainState {
     ) {
         clarity_tx
             .with_clarity_db(|ref mut db| {
-                let mut snapshot = db.get_stx_balance_snapshot_genesis(principal);
-                snapshot.credit(amount);
-                snapshot.save();
+                let mut snapshot = db.get_stx_balance_snapshot_genesis(principal)?;
+                snapshot.credit(amount)?;
+                snapshot.save()?;
                 Ok(())
             })
             .expect("FATAL: failed to credit account")
@@ -266,7 +273,7 @@ impl StacksChainState {
         clarity_tx
             .with_clarity_db(|ref mut db| {
                 let next_nonce = cur_nonce.checked_add(1).expect("OUT OF NONCES");
-                db.set_account_nonce(&principal, next_nonce);
+                db.set_account_nonce(&principal, next_nonce)?;
                 Ok(())
             })
             .expect("FATAL: failed to set account nonce")
@@ -282,14 +289,14 @@ impl StacksChainState {
         assert!(unlock_burn_height > 0);
         assert!(lock_amount > 0);
 
-        let mut snapshot = db.get_stx_balance_snapshot(principal);
-        if snapshot.has_locked_tokens() {
+        let mut snapshot = db.get_stx_balance_snapshot(principal)?;
+        if snapshot.has_locked_tokens()? {
             return Err(Error::PoxAlreadyLocked);
         }
-        if !snapshot.can_transfer(lock_amount) {
+        if !snapshot.can_transfer(lock_amount)? {
             return Err(Error::PoxInsufficientBalance);
         }
-        snapshot.lock_tokens_v1(lock_amount, unlock_burn_height);
+        snapshot.lock_tokens_v1(lock_amount, unlock_burn_height)?;
 
         debug!(
             "PoX lock {} uSTX (new balance {}) until burnchain block height {} for {:?}",
@@ -299,7 +306,7 @@ impl StacksChainState {
             principal
         );
 
-        snapshot.save();
+        snapshot.save()?;
         Ok(())
     }
 
@@ -412,7 +419,7 @@ impl StacksChainState {
     ) -> Result<Option<(StacksAddress, u16)>, Error> {
         let principal_seq_opt = clarity_tx
             .with_clarity_db_readonly(|ref mut db| {
-                Ok(db.get_microblock_poison_report(height as u32))
+                Ok(db.get_microblock_poison_report(height as u32)?)
             })
             .map_err(Error::ClarityError)?;
 
@@ -598,7 +605,7 @@ impl StacksChainState {
                 }
             } else {
                 // no poison microblock reported
-                (participant.address, coinbase_reward, false)
+                (participant.address.clone(), coinbase_reward, false)
             };
 
         let (tx_fees_anchored, parent_tx_fees_streamed_produced, tx_fees_streamed_confirmed) =
@@ -858,7 +865,7 @@ mod test {
             new_tip.microblock_tail.clone(),
             &block_reward,
             &user_burns,
-            &ExecutionCost::zero(),
+            &ExecutionCost::ZERO,
             123,
             false,
             MerkleTree::empty(),
@@ -882,10 +889,7 @@ mod test {
 
         // dummy reward
         let mut tip_reward = make_dummy_miner_payment_schedule(
-            &StacksAddress {
-                version: 0,
-                bytes: Hash160([0u8; 20]),
-            },
+            &StacksAddress::new(0, Hash160([0u8; 20])).expect("valid test address"),
             0,
             0,
             0,
@@ -970,10 +974,7 @@ mod test {
 
         // dummy reward
         let mut tip_reward = make_dummy_miner_payment_schedule(
-            &StacksAddress {
-                version: 0,
-                bytes: Hash160([0u8; 20]),
-            },
+            &StacksAddress::new(0, Hash160([0u8; 20])).expect("valid test address"),
             0,
             0,
             0,

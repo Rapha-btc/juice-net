@@ -30,8 +30,8 @@ use crate::chainstate::stacks::index::bits::{
 };
 use crate::chainstate::stacks::index::Error;
 use crate::chainstate::stacks::index::{BlockMap, MarfTrieId, TrieHasher};
+use crate::clarity_vm::compat::slice_partialeq;
 use stacks_common::util::hash::to_hex;
-use stacks_common::util::slice_partialeq;
 
 use crate::chainstate::stacks::index::TrieHashExtension;
 use crate::chainstate::stacks::index::{
@@ -121,6 +121,9 @@ impl_byte_array_newtype!(TriePath, u8, 32);
 pub const TRIEPATH_MAX_LEN: usize = 32;
 
 impl TriePath {
+    pub fn from_hash(hash: &TrieHash) -> Self {
+        Self(hash.0)
+    }
     pub fn from_key(k: &str) -> TriePath {
         let h = TrieHash::from_data(k.as_bytes());
         let mut hb = [0u8; TRIEPATH_MAX_LEN];

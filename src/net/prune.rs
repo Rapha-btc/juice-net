@@ -338,7 +338,8 @@ impl PeerNetwork {
                     if !convo.stats.outbound {
                         let stats = convo.stats.clone();
                         if !ip_neighbor.contains_key(&nk.addrbytes) {
-                            ip_neighbor.insert(nk.addrbytes, vec![(*event_id, nk.clone(), stats)]);
+                            ip_neighbor
+                                .insert(nk.addrbytes.clone(), vec![(*event_id, nk.clone(), stats)]);
                         } else {
                             ip_neighbor.get_mut(&nk.addrbytes).unwrap().push((
                                 *event_id,

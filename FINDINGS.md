@@ -247,3 +247,83 @@ Observed breakages and smallest local responses:
 - Upgrade **both** old Stacks/Clarity dependency pins for Clarity 6, migrate removed keywords/`as-contract`, and revalidate transaction formats, execution budgets, asset accounting and proofs. Connecting the old L2 VM to a Nakamoto L1 did **not** upgrade its language or consensus version.
 
 No production network, public testnet or mainnet was touched; the changes and evidence are committed locally only.
+
+## Clarity 6 VM port (2026-12-02, branch `feat/clarity6-vm`)
+
+This section supersedes the old VM pins above. Based on `850b180`, local only. No L1 node, Docker, Bitcoin regtest, testnet/mainnet deployment, or push was used for this port. All runtime validation is on a single mockstack subnet node or in-process unit tests.
+
+### Release and epoch selection
+
+- **stacks-core 4.1.0**, commit `982320e04d8b53b7f69cc5ba963ea3fc0d25cd1f` in every VM consumer (root, node and `soar-db`); the independent old `soar-db` pin is gone.
+- Read-only mainnet `/v2/info` reports release 4.1.0, commit `982320e`; the current mainnet execution epoch is **4.0 / Clarity 6**. Epoch 4.1 / Clarity 7 in that release is a future upgrade at Bitcoin height 979,500, not enabled here. Saved provenance: [release](vm-port/evidence/release.json), [mainnet info](vm-port/evidence/mainnet-info.json), [mainnet PoX/epochs](vm-port/evidence/mainnet-pox.json).
+- Source build uses Rust 1.100.1 without `-C target-cpu=native`, on this Ivy Bridge CPU. Official prebuilt binaries are not used.
+- Native parser/type checker/evaluator/crypto/cost code is imported from that release. Node adapters and protocol types remain the subnet fork's code; this is not a claim that the subnet runs Nakamoto consensus.
+
+### Breaking changes and fixes
+
+| Breakage | Fix |
+|---|---|
+| Two incompatible VM/common pins | One exact stacks-core release revision across workspace consumers and lockfile. |
+| Rusqlite ABI/version and parameters | Upgrade 0.24.2 → 0.41.1; new `Params`, typed empty arguments, database name strings, mutable busy-handler connection. |
+| Private validated address/name fields, removed `Copy`, fallible keys/value access | Use validated constructors/accessors, owned clones and explicit error propagation; update transaction codecs and legacy fixtures. |
+| VM error hierarchy | Port to `ClarityEvalError`, `VmExecutionError`, runtime/static/internal variants; delegate transaction runtime-error inclusion rules to upstream. |
+| `Environment` API replaced | Use `ExecutionState` and `InvocationContext`; pass owned `Value` arguments; preserve actual subnet chain ID throughout transaction execution. |
+| Analysis/transaction resource APIs | Implement current connection traits and pass deterministic resource budgets; use upstream execution/abort callback logic. |
+| MARF backing-store hash APIs and fallible DB traits | Implement raw trie-path reads/writes, proof/metadata interfaces; use upstream SQLite metadata helpers and handle persistence/rollback errors. |
+| Block timestamp and epoch metadata | Initialize fresh genesis at Epoch40, store slot timestamp before transactions in both miner/validator, provide current `HeadersDB`/`BurnStateDB` methods. |
+| Cost model migration | Use upstream Epoch40 native `costs-5` and the mainnet block limits; old cost-voting overrides are no longer part of current VM costing. |
+| Boot contract removed keywords | Deploy `subnet.clar` as C6; use `stacks-block-height` and `current-contract`; preserve withdrawal-leaf coordinate and hashing. Historical unit tests use a separate C2 fixture copied from `850b180` and a test-only Epoch20 genesis; integration tests and release nodes exercise the actual Epoch40 genesis. |
+| Current post-condition codec and enforcement | Import `stacks-codec` types and `stacks-transactions` validation from the same release, replacing copied legacy implementations; support Originator mode, NFT MaybeSent, and epoch-gated staking/PoX conditions at both mempool admission and execution. |
+| New deploy versions | Codec recognizes released version bytes; imported `stacks-transactions` checks reject future versions at mempool admission and block execution. |
+| Trait argument admission | Read the called contract's stored Clarity version and current epoch, instead of hardcoding the subnet default for all SIP-010/SIP-009 calls. |
+| Removed parser-rule/CLI coverage APIs | Retain only persisted legacy rule IDs and adapt CLI coverage; AST construction delegates directly to current upstream parser. |
+| SQLite migration temp-directory race | Stop changing process-global `TMPDIR`/`SQLITE_TMPDIR` during database vacuum; concurrent database opens otherwise nested their paths and failed. |
+| Microblock mining default | Disabled; the experiment uses full anchors, `juice-local-sequencer`, and 500 ms synthetic slots. Historical microblock tests/code remain for regression coverage. |
+
+### L1 event/RPC compatibility — code and fixture review only
+
+Compared with stacks-core 4.1.0 `stacks-node/src/event_dispatcher/payloads.rs` and its `/v2` implementations:
+
+- Current `/new_block` includes `block_time`, `block_height`, `burn_block_height`, `tenure_height`, index/parent index IDs, committed contract events, signer fields, and reward fields. The parser tolerates unknown fields and uses **Stacks block height**, so multiple Stacks blocks within the same Bitcoin tenure are not collapsed.
+- Added optional `block_time`; the L1 indexer timestamp uses it when present, with `burn_block_time` fallback for old observer payloads. The internal field remains named `burn_block_time` for schema compatibility; its coordinate is the parent Stacks block timestamp in this controller.
+- Hash/txid parsing now verifies the `0x` prefix rather than discarding any first two characters. Invalid observer JSON returns HTTP 400, rejected local-sequencer sequence returns 409; neither panics the observer.
+- The local sequencer's observer binds loopback. Production trusted-observer authentication is not supplied by this experiment.
+- Read-only calls set JSON content type and handle `okay/result/cause`; contract-version tuple fields and UTF-8 optionals are validated fallibly, including malformed values.
+- Fee-estimate success fields still match the released schema; non-success HTTP responses now stay errors instead of being parsed as missing success fields. The legacy committer's fee floor/replacement policy remains a separate testnet prerequisite.
+- Transaction submission still uses consensus-encoded bytes and `application/octet-stream`; the current JSON-string txid response is handled with either prefixed or unprefixed hex, without `expect` on remote JSON. Accounts nonce requests reject non-success HTTP responses.
+- The legacy indexer supports parent-index-hash forks but chooses a highest-height/tie-break tip; it does not import a Nakamoto signer-finality decision. This remains a production integration consideration, not a JSON parser mismatch.
+- The old direct/multiparty commit contract ABI and version check are unchanged; they do not speak the separate new bridge draft or the 20-block `commit-batch` ABI. A production checkpoint submitter/bridge adapter is still required.
+
+### Language parity and deliberate L2 differences
+
+See [complete native availability changes](vm-port/language-delta.md) and [context behavior/reproduction](vm-port/README.md). The same imported VM provides C6 functions and trait semantics. L2 chain ID, ledger/supply, synthetic burn/tenure data, and absent PoX are explicit differences, not emulated mainnet values. No claim of Bitcoin finality, PoX rewards, or mainnet security follows from using its VM.
+
+The boot contract returns the full L2 anchor height in withdrawals. Both a multi-leaf unit proof and the local RPC proof verification test this invariant, including rejection when the amount or height is changed.
+
+### Local runtime proof
+
+Both release workspace builds succeed, with and without `subnet-node/juice-local-sequencer`. Clarinet accepts all five C6 fixtures, and the mockstack node deploys their exact bytes unchanged. The smoke uses a synthetic local observer deposit for funding, not a real L1 deposit or withdrawal.
+
+Recorded run: [full results and transaction IDs](vm-port/evidence/mockstack-smoke.json). It checks STX/FT/NFT allowance success and excess rollback, SIP-010/SIP-009 dynamic trait calls, metadata/consensus serialization, a P-256 verification vector, historical block/tenure queries, and rejection of a future C7 deploy. Originator mode also succeeds for contract-owned transfers, aborts an uncovered origin-owned transfer without moving assets, and accepts an exact explicit origin allowance.
+
+The final STX withdrawal is local transaction `0xb04bad6a5070fd64e04702938c0ae36ae622e82e8f93faee9879cb4eb7433c69`, returning `(ok u40)` at full-anchor height **40**. The independently calculated tagged SHA-512/256 leaf/path matches the RPC root. A post-condition-aborted transaction can retain a raw `(ok true)` execution result: the recorded **status**, not that raw value alone, identifies rollback.
+
+With 500 ms slots, 56 observed full-anchor intervals had **511 ms median / 1,898 ms p95** during concurrent builds and tests. This demonstrates the independent anchor path, not a guaranteed 500 ms latency or finality SLA.
+
+Before testnet: persist/recover sequencer and deposit state, define real L1/Bitcoin context and reorg/finality rules, integrate the reviewed bridge and checkpoint ABI, authenticate event ingestion, establish sequencer consensus, and plan old-database migration. See [the detailed prerequisites](vm-port/README.md#before-stacks-testnet). None of the prohibited L1 integration runs was performed here.
+
+### Final test results
+
+| Target | Passed | Failed | Ignored / excluded |
+|---|---:|---:|---|
+| Chainstate unit tests | 260 | 0 | 16 pre-existing ignored |
+| Clarity VM adapter unit tests | 58 | 0 | 2 pre-existing ignored |
+| Current-epoch C6 integration tests | 9 | 0 | None |
+| Local subnet-node tests | 22 | 0 | 18 external-L1/legacy integration cases excluded |
+| soar-db | 2 | 0 | None; 0 doctests |
+
+**351 passed, 0 failed** across these targets. The combined chainstate/VM run took 1,107.75 seconds. No failing test was newly ignored. These are the subnet's adapter/regression targets and C6 integration tests, not a claim to have run the upstream stacks-core repository's entire test suite. All workspace test binaries also compiled. [Per-test results and commands](vm-port/evidence/test-results.json); [release build/smoke exit codes](vm-port/evidence/build-and-smoke-results.json).
+
+The initial run exposed historical test-fixture assumptions: the old unit schedules needed their original genesis epoch/boot source, historical `at-block` fixtures needed Epoch21, native costs no longer honor old cost-voting overrides, and duplicate-contract errors use the new typed representation. A second issue was two miner tests sharing a database path and ports; those fixtures are now separate. The final full run above includes the fixes. Production C6 behavior is checked separately through the integration tests and release-node smoke.
+
+There are remaining compiler warnings in legacy code/dependencies; builds succeed. No public deployment, push, or L1 runtime verification was performed. The branch is a fresh-state VM port, not an old-database upgrade or a production bridge release.

@@ -1334,7 +1334,7 @@ impl PeerNetwork {
         };
 
         let getpoxinv = GetPoxInv {
-            consensus_hash: ancestor_sn.consensus_hash,
+            consensus_hash: ancestor_sn.consensus_hash.clone(),
             num_cycles: num_reward_cycles as u16,
         };
 
@@ -1516,7 +1516,7 @@ impl PeerNetwork {
             self.chain_view.burn_block_height
         );
         Ok(Some(GetBlocksInv {
-            consensus_hash: ancestor_sn.consensus_hash,
+            consensus_hash: ancestor_sn.consensus_hash.clone(),
             num_blocks: num_blocks as u16,
         }))
     }
@@ -2191,7 +2191,7 @@ impl PeerNetwork {
         })?;
 
         let getblocksinv = GetBlocksInv {
-            consensus_hash: ancestor_sn.consensus_hash,
+            consensus_hash: ancestor_sn.consensus_hash.clone(),
             num_blocks: cmp::min(
                 tip_sn.block_height.saturating_sub(ancestor_sn.block_height) + 1,
                 self.burnchain.pox_constants.reward_cycle_length as u64,

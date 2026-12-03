@@ -34,11 +34,11 @@ fn make_test_new_block(
         let topic = "print".into();
         let value = TupleData::from_data(vec![
             (
-                "event".into(),
+                "event".try_into().expect("valid test name"),
                 ClarityValue::string_ascii_from_bytes("block-commit".as_bytes().to_vec()).unwrap(),
             ),
             (
-                "block-commit".into(),
+                "block-commit".try_into().expect("valid test name"),
                 ClarityValue::buff_from([block_idx; 32].to_vec()).unwrap(),
             ),
         ])
@@ -61,6 +61,7 @@ fn make_test_new_block(
     };
 
     let new_block = NewBlock {
+        block_time: None,
         block_height,
         burn_block_time: block_idx as u64,
         index_block_hash: StacksBlockId([block_idx; 32]),

@@ -1,3 +1,5 @@
+use crate::clarity_vm::compat::InterpreterResult as Result;
+use crate::clarity_vm::compat::{ASTRules, InterpreterResult};
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -17,15 +19,14 @@
 use crate::chainstate::stacks::events::TransactionOrigin::Stacks;
 use crate::chainstate::stacks::index::storage::TrieFileStorage;
 use crate::chainstate::stacks::index::ClarityMarfTrieId;
-use crate::core::SUBNETS_STACKS_EPOCH;
-use clarity::vm::analysis::errors::CheckErrors;
-use clarity::vm::ast::ASTRules;
+// These at-block fixtures intentionally run the historical Epoch21 behavior.
+use clarity::vm::analysis::errors::StaticCheckErrorKind;
 use clarity::vm::contexts::OwnedEnvironment;
 use clarity::vm::database::ClarityDatabase;
-use clarity::vm::errors::{Error, InterpreterResult as Result, RuntimeErrorType};
+use clarity::vm::errors::{RuntimeError, VmExecutionError as Error};
 use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::test_util::{
-    execute, is_committed, is_err_code, symbols_from_values, TEST_BURN_STATE_DB, TEST_HEADER_DB,
+    execute, is_committed, is_err_code, TEST_BURN_STATE_DB, TEST_HEADER_DB,
 };
 use clarity::vm::types::Value;
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
@@ -72,7 +73,7 @@ fn test_at_block_mutations() {
 
         eprintln!("Initializing contract...");
         owned_env
-            .initialize_contract(c.clone(), &contract, None, ASTRules::PrecheckSize)
+            .initialize_contract(c.clone(), &contract, None)
             .unwrap();
     }
 
@@ -82,7 +83,9 @@ fn test_at_block_mutations() {
         to_exec: &str,
     ) -> Result<Value> {
         let c = QualifiedContractIdentifier::local("contract").unwrap();
-        let p1 = execute(p1_str).expect_principal();
+        let p1 = execute(p1_str)
+            .expect_principal()
+            .expect("validated Clarity value");
         let mut placeholder_context = ContractContext::new(
             QualifiedContractIdentifier::transient(),
             ClarityVersion::Clarity1,
@@ -90,14 +93,15 @@ fn test_at_block_mutations() {
         eprintln!("Branched execution...");
 
         {
-            let mut env = owned_env.get_exec_environment(None, None, &mut placeholder_context);
+            let (mut env, invoke_ctx) =
+                owned_env.get_exec_environment(None, None, &mut placeholder_context);
             let command = format!("(var-get datum)");
-            let value = env.eval_read_only(&c, &command).unwrap();
+            let value = env.eval_read_only(&invoke_ctx, &c, &command).unwrap();
             assert_eq!(value, Value::Int(expected_value));
         }
 
         owned_env
-            .execute_transaction(p1, None, c, to_exec, &vec![])
+            .execute_transaction(p1, None, c, to_exec, vec![])
             .map(|(x, _, _)| x)
     }
 
@@ -150,7 +154,7 @@ fn test_at_block_good() {
 
         eprintln!("Initializing contract...");
         owned_env
-            .initialize_contract(c.clone(), &contract, None, ASTRules::PrecheckSize)
+            .initialize_contract(c.clone(), &contract, None)
             .unwrap();
     }
 
@@ -160,7 +164,9 @@ fn test_at_block_good() {
         to_exec: &str,
     ) -> Result<Value> {
         let c = QualifiedContractIdentifier::local("contract").unwrap();
-        let p1 = execute(p1_str).expect_principal();
+        let p1 = execute(p1_str)
+            .expect_principal()
+            .expect("validated Clarity value");
         let mut placeholder_context = ContractContext::new(
             QualifiedContractIdentifier::transient(),
             ClarityVersion::Clarity1,
@@ -168,14 +174,15 @@ fn test_at_block_good() {
         eprintln!("Branched execution...");
 
         {
-            let mut env = owned_env.get_exec_environment(None, None, &mut placeholder_context);
+            let (mut env, invoke_ctx) =
+                owned_env.get_exec_environment(None, None, &mut placeholder_context);
             let command = format!("(var-get datum)");
-            let value = env.eval_read_only(&c, &command).unwrap();
+            let value = env.eval_read_only(&invoke_ctx, &c, &command).unwrap();
             assert_eq!(value, Value::Int(expected_value));
         }
 
         owned_env
-            .execute_transaction(p1, None, c, to_exec, &vec![])
+            .execute_transaction(p1, None, c, to_exec, vec![])
             .map(|(x, _, _)| x)
     }
 
@@ -193,7 +200,7 @@ fn test_at_block_good() {
             match resp {
                 Error::Runtime(x, _) => assert_eq!(
                     x,
-                    RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash::from(
+                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash::from(
                         vec![2 as u8; 32].as_slice()
                     ))
                 ),
@@ -223,11 +230,11 @@ fn test_at_block_missing_defines() {
 
         eprintln!("Initializing contract...");
         owned_env
-            .initialize_contract(c_a.clone(), &contract, None, ASTRules::PrecheckSize)
+            .initialize_contract(c_a.clone(), &contract, None)
             .unwrap();
     }
 
-    fn initialize_2(owned_env: &mut OwnedEnvironment) -> Error {
+    fn initialize_2(owned_env: &mut OwnedEnvironment) -> clarity::vm::errors::ClarityEvalError {
         let c_b = QualifiedContractIdentifier::local("contract-b").unwrap();
 
         let contract = "(define-private (problematic-cc)
@@ -238,7 +245,7 @@ fn test_at_block_missing_defines() {
 
         eprintln!("Initializing contract...");
         let e = owned_env
-            .initialize_contract(c_b.clone(), &contract, None, ASTRules::PrecheckSize)
+            .initialize_contract(c_b.clone(), &contract, None)
             .unwrap_err();
         e
     }
@@ -251,7 +258,7 @@ fn test_at_block_missing_defines() {
             let err = initialize_2(env);
             assert_eq!(
                 err,
-                CheckErrors::NoSuchContract(
+                clarity::vm::errors::RuntimeCheckErrorKind::NoSuchContract(
                     "S1G2081040G2081040G2081040G208105NK8PE5.contract-a".into()
                 )
                 .into()
@@ -289,7 +296,7 @@ where
         let mut store = marf_kv.begin(&StacksBlockId([0 as u8; 32]), &StacksBlockId([1 as u8; 32]));
         let mut owned_env = OwnedEnvironment::new(
             store.as_clarity_db(&TEST_HEADER_DB, &TEST_BURN_STATE_DB),
-            SUBNETS_STACKS_EPOCH,
+            stacks_common::types::StacksEpochId::Epoch21,
         );
         f(&mut owned_env);
         store.test_commit();
@@ -301,7 +308,7 @@ where
         let mut store = marf_kv.begin(&StacksBlockId([1 as u8; 32]), &StacksBlockId([2 as u8; 32]));
         let mut owned_env = OwnedEnvironment::new(
             store.as_clarity_db(&TEST_HEADER_DB, &TEST_BURN_STATE_DB),
-            SUBNETS_STACKS_EPOCH,
+            stacks_common::types::StacksEpochId::Epoch21,
         );
         a(&mut owned_env);
         store.test_commit();
@@ -311,7 +318,7 @@ where
         let mut store = marf_kv.begin(&StacksBlockId([1 as u8; 32]), &StacksBlockId([3 as u8; 32]));
         let mut owned_env = OwnedEnvironment::new(
             store.as_clarity_db(&TEST_HEADER_DB, &TEST_BURN_STATE_DB),
-            SUBNETS_STACKS_EPOCH,
+            stacks_common::types::StacksEpochId::Epoch21,
         );
         b(&mut owned_env);
         store.test_commit();
@@ -321,7 +328,7 @@ where
         let mut store = marf_kv.begin(&StacksBlockId([2 as u8; 32]), &StacksBlockId([4 as u8; 32]));
         let mut owned_env = OwnedEnvironment::new(
             store.as_clarity_db(&TEST_HEADER_DB, &TEST_BURN_STATE_DB),
-            SUBNETS_STACKS_EPOCH,
+            stacks_common::types::StacksEpochId::Epoch21,
         );
         z(&mut owned_env);
         store.test_commit();
@@ -351,9 +358,10 @@ fn initialize_contract(owned_env: &mut OwnedEnvironment) {
 
     eprintln!("Initializing contract...");
 
-    let contract_identifier = QualifiedContractIdentifier::new(p1_address, "tokens".into());
+    let contract_identifier =
+        QualifiedContractIdentifier::new(p1_address, "tokens".try_into().expect("valid test name"));
     owned_env
-        .initialize_contract(contract_identifier, &contract, None, ASTRules::PrecheckSize)
+        .initialize_contract(contract_identifier, &contract, None)
         .unwrap();
 }
 
@@ -365,7 +373,10 @@ fn branched_execution(owned_env: &mut OwnedEnvironment, expect_success: bool) {
             panic!();
         }
     };
-    let contract_identifier = QualifiedContractIdentifier::new(p1_address.clone(), "tokens".into());
+    let contract_identifier = QualifiedContractIdentifier::new(
+        p1_address.clone(),
+        "tokens".try_into().expect("valid test name"),
+    );
     let mut placeholder_context = ContractContext::new(
         QualifiedContractIdentifier::transient(),
         ClarityVersion::Clarity1,
@@ -374,9 +385,12 @@ fn branched_execution(owned_env: &mut OwnedEnvironment, expect_success: bool) {
     eprintln!("Branched execution...");
 
     {
-        let mut env = owned_env.get_exec_environment(None, None, &mut placeholder_context);
+        let (mut env, invoke_ctx) =
+            owned_env.get_exec_environment(None, None, &mut placeholder_context);
         let command = format!("(get-balance {})", p1_str);
-        let balance = env.eval_read_only(&contract_identifier, &command).unwrap();
+        let balance = env
+            .eval_read_only(&invoke_ctx, &contract_identifier, &command)
+            .unwrap();
         let expected = if expect_success { 10 } else { 0 };
         assert_eq!(balance, Value::UInt(expected));
     }
@@ -387,7 +401,7 @@ fn branched_execution(owned_env: &mut OwnedEnvironment, expect_success: bool) {
             None,
             contract_identifier,
             "destroy",
-            &symbols_from_values(vec![Value::UInt(10)]),
+            crate::clarity_vm::compat::values_for_legacy_call(vec![Value::UInt(10)]),
         )
         .unwrap();
 

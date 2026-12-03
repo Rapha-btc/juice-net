@@ -9,3 +9,6 @@ pub mod database;
 
 #[cfg(test)]
 mod tests;
+
+pub mod compat;
+pub mod coverage;

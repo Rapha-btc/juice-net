@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::InterpreterResult as Result;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -19,10 +20,10 @@ use clarity::vm::costs::{CostTracker, MemoryConsumer};
 use std::cmp;
 use std::convert::{TryFrom, TryInto};
 
-use clarity::vm::contexts::{Environment, GlobalContext};
-use clarity::vm::errors::Error;
+use clarity::vm::contexts::GlobalContext;
+use clarity::vm::errors::VmExecutionError as Error;
 use clarity::vm::errors::{
-    CheckErrors, InterpreterError, InterpreterResult as Result, RuntimeErrorType,
+    RuntimeError, StaticCheckErrorKind, VmInternalError as InterpreterError,
 };
 use clarity::vm::representations::{ClarityName, SymbolicExpression, SymbolicExpressionType};
 use clarity::vm::types::{

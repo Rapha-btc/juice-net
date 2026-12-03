@@ -1,5 +1,6 @@
+use crate::clarity_vm::compat::ASTRules;
 use clarity::vm::contexts::OwnedEnvironment;
-use clarity::vm::errors::{Error, RuntimeErrorType};
+use clarity::vm::errors::{RuntimeError, VmExecutionError as Error};
 use clarity::vm::test_util::{TEST_BURN_STATE_DB, TEST_HEADER_DB};
 use clarity::vm::types::QualifiedContractIdentifier;
 use stacks_common::consts::{FIRST_BURNCHAIN_CONSENSUS_HASH, FIRST_STACKS_BLOCK_HASH};
@@ -8,7 +9,7 @@ use stacks_common::types::chainstate::StacksBlockId;
 
 use crate::chainstate::stacks::index::ClarityMarfTrieId;
 use crate::clarity_vm::database::marf::MarfedKV;
-use crate::core::SUBNETS_STACKS_EPOCH;
+// These at-block fixtures intentionally run the historical Epoch21 behavior.
 
 pub fn with_marfed_environment<F>(f: F, top_level: bool)
 where
@@ -36,7 +37,7 @@ where
 
         let mut owned_env = OwnedEnvironment::new(
             store.as_clarity_db(&TEST_HEADER_DB, &TEST_BURN_STATE_DB),
-            SUBNETS_STACKS_EPOCH,
+            stacks_common::types::StacksEpochId::Epoch21,
         );
         // start an initial transaction.
         if !top_level {
@@ -58,14 +59,13 @@ fn test_at_unknown_block() {
                 QualifiedContractIdentifier::local("contract").unwrap(),
                 &contract,
                 None,
-                clarity::vm::ast::ASTRules::PrecheckSize,
             )
             .unwrap_err();
         eprintln!("{}", err);
         match err {
-            Error::Runtime(x, _) => assert_eq!(
+            clarity::vm::errors::ClarityEvalError::Vm(Error::Runtime(x, _)) => assert_eq!(
                 x,
-                RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash::from(
+                RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash::from(
                     vec![2 as u8; 32].as_slice()
                 ))
             ),

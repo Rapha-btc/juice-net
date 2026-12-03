@@ -1,3 +1,4 @@
+use clarity::vm::types::StacksAddressExtensions as VmStacksAddressExtensions;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -616,7 +617,10 @@ impl<'a> StacksMicroblockBuilder<'a> {
             return Err(Error::NoTransactionsToMine);
         }
 
-        let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+        let txid_vecs = txs
+            .iter()
+            .map(|tx| tx.txid().as_bytes().to_vec())
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
@@ -658,8 +662,8 @@ impl<'a> StacksMicroblockBuilder<'a> {
             dispatcher.mined_microblock_event(
                 &microblock,
                 tx_events,
-                self.anchor_block_consensus_hash,
-                self.anchor_block,
+                self.anchor_block_consensus_hash.clone(),
+                self.anchor_block.clone(),
             )
         }
 
@@ -868,7 +872,7 @@ impl<'a> StacksMicroblockBuilder<'a> {
         }
         if self.runtime.disable_cost_check {
             warn!("Fault injection: disabling miner limit on microblock runtime cost");
-            clarity_tx.reset_cost(ExecutionCost::zero());
+            clarity_tx.reset_cost(ExecutionCost::ZERO);
         }
 
         self.runtime.bytes_so_far = bytes_so_far;
@@ -1023,7 +1027,7 @@ impl<'a> StacksMicroblockBuilder<'a> {
                                                 }
                                             }
                                             Error::TransactionTooBigError => {
-                                                invalidated_txs.push(mempool_tx.metadata.txid);
+                                                invalidated_txs.push(mempool_tx.metadata.txid.clone());
                                             }
                                             _ => {}
                                         }
@@ -1058,7 +1062,7 @@ impl<'a> StacksMicroblockBuilder<'a> {
         }
         if self.runtime.disable_cost_check {
             warn!("Fault injection: disabling miner limit on microblock runtime cost");
-            clarity_tx.reset_cost(ExecutionCost::zero());
+            clarity_tx.reset_cost(ExecutionCost::ZERO);
         }
 
         self.runtime.bytes_so_far = bytes_so_far;
@@ -1156,7 +1160,7 @@ impl StacksBlockBuilder {
                 &EMPTY_MICROBLOCK_PARENT_HASH,
                 &Sha512Trunc256Sum([0u8; 32]),
             ), // will be updated
-            miner_privkey: StacksPrivateKey::new(), // caller should overwrite this, or refrain from mining microblocks
+            miner_privkey: StacksPrivateKey::random(), // caller should overwrite this, or refrain from mining microblocks
             miner_payouts: None,
             miner_id: miner_id,
             microblock_tx_receipts: vec![],
@@ -1525,7 +1529,7 @@ impl StacksBlockBuilder {
             .txs
             .iter()
             .map(|tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
@@ -1589,7 +1593,7 @@ impl StacksBlockBuilder {
             clarity_tx,
             self.miner_payouts.clone(),
             self.header.total_work.work as u32,
-            self.header.microblock_pubkey_hash,
+            self.header.microblock_pubkey_hash.clone(),
         )
         .expect("FATAL: call to `finish_block` failed");
         self.finalize_block(clarity_tx)
@@ -1601,7 +1605,7 @@ impl StacksBlockBuilder {
             .micro_txs
             .iter()
             .map(|tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
@@ -1806,10 +1810,10 @@ impl StacksBlockBuilder {
             burn_dbconn,
             burn_dbconn.conn(),
             &self.chain_tip,
-            info.burn_tip,
+            info.burn_tip.clone(),
             info.burn_tip_height,
-            self.parent_consensus_hash,
-            self.parent_header_hash,
+            self.parent_consensus_hash.clone(),
+            self.parent_header_hash.clone(),
             &info.parent_microblocks,
             info.mainnet,
             Some(self.miner_id),
@@ -2231,7 +2235,7 @@ impl StacksBlockBuilder {
                                         }
                                     }
                                     Error::TransactionTooBigError => {
-                                        invalidated_txs.push(txinfo.metadata.txid);
+                                        invalidated_txs.push(txinfo.metadata.txid.clone());
                                     }
                                     Error::InvalidStacksTransaction(_, true) => {
                                         // if we have an invalid transaction that was quietly ignored, don't warn here either
@@ -2438,17 +2442,38 @@ impl Proposal {
 
         let data_tuple = Value::Tuple(
             TupleData::from_data(vec![
-                ("block".into(), block_hash_buff),
-                ("subnet-block-height".into(), subnet_block_height),
-                ("withdrawal-root".into(), withdrawal_root_buff),
-                ("target-tip".into(), target_tip),
-                ("target-height".into(), target_height),
-                ("multi-contract".into(), signing_contract),
+                (
+                    "block".try_into().expect("valid Clarity name"),
+                    block_hash_buff,
+                ),
+                (
+                    "subnet-block-height"
+                        .try_into()
+                        .expect("valid Clarity name"),
+                    subnet_block_height,
+                ),
+                (
+                    "withdrawal-root".try_into().expect("valid Clarity name"),
+                    withdrawal_root_buff,
+                ),
+                (
+                    "target-tip".try_into().expect("valid Clarity name"),
+                    target_tip,
+                ),
+                (
+                    "target-height".try_into().expect("valid Clarity name"),
+                    target_height,
+                ),
+                (
+                    "multi-contract".try_into().expect("valid Clarity name"),
+                    signing_contract,
+                ),
             ])
             .expect("Failed to construct data tuple for block proposal"),
         );
 
-        let data_hash = Sha256Sum::from_data(&data_tuple.serialize_to_vec());
+        let data_hash =
+            Sha256Sum::from_data(&data_tuple.serialize_to_vec().expect("valid proposal tuple"));
         let mut hash_input = hex_bytes(SIP18_DATA_PREFIX_HEX).expect("Bad SIP18 data prefix");
         hash_input.extend_from_slice(&data_hash.0);
         let structured_hash = Sha256Sum::from_data(&hash_input);
@@ -2570,7 +2595,7 @@ impl Proposal {
         let mut miner_epoch_info = MinerEpochInfo {
             chainstate_tx,
             clarity_instance,
-            burn_tip: self.burn_tip,
+            burn_tip: self.burn_tip.clone(),
             burn_tip_height: self.burn_tip_height,
             parent_microblocks: self.microblocks_confirmed.clone(),
             mainnet: self.is_mainnet,
@@ -2605,7 +2630,7 @@ impl Proposal {
         let ts_end = get_epoch_time_ms();
 
         let computed_block_hash = block.block_hash();
-        let computed_withdrawal_merkle_root = block.header.withdrawal_merkle_root;
+        let computed_withdrawal_merkle_root = block.header.withdrawal_merkle_root.clone();
 
         if &computed_withdrawal_merkle_root != &self.block.header.withdrawal_merkle_root {
             warn!(
@@ -3207,6 +3232,7 @@ pub mod test {
         pub fn get_miner_balance(clarity_tx: &mut ClarityTx, addr: &StacksAddress) -> u128 {
             clarity_tx.with_clarity_db_readonly(|db| {
                 db.get_account_stx_balance(&StandardPrincipalData::from(addr.clone()).into())
+                    .unwrap()
                     .amount_unlocked()
             })
         }
@@ -3515,7 +3541,7 @@ pub mod test {
 
         let mut spent_total = 0;
         for (nonce, spent) in miner.spent_at_nonce.iter() {
-            if *nonce < miner_nonce {
+            if *nonce < *miner_nonce.as_ref().unwrap() {
                 spent_total += *spent;
             }
         }
@@ -4390,7 +4416,7 @@ pub mod test {
             .unwrap();
 
         let recipient =
-            StacksAddress::new(C32_ADDRESS_VERSION_TESTNET_SINGLESIG, Hash160([0xff; 20]));
+            StacksAddress::new(C32_ADDRESS_VERSION_TESTNET_SINGLESIG, Hash160([0xff; 20])).unwrap();
         let tx1 = make_token_transfer(
             miner,
             burnchain_height,
@@ -4855,7 +4881,7 @@ pub mod test {
         contract_name: &str,
         contract_content: &str,
     ) -> StacksTransaction {
-        let name = ContractName::from(contract_name);
+        let name = ContractName::try_from(contract_name).unwrap();
         let code_body = StacksString::from_string(&contract_content.to_string()).unwrap();
 
         let payload = TransactionSmartContract { name, code_body };
@@ -4874,7 +4900,7 @@ pub mod test {
     ) -> StacksTransaction {
         let payload = TransactionContractCall {
             address: contract_address,
-            contract_name: ContractName::from(contract_name),
+            contract_name: ContractName::try_from(contract_name).unwrap(),
             function_name: ClarityName::try_from(function_name).unwrap(),
             function_args: args.to_vec(),
         };
@@ -5312,7 +5338,7 @@ pub mod test {
         let num_blocks = 10;
 
         for _ in 0..num_blocks {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -5533,7 +5559,7 @@ pub mod test {
 
         let mut mblock_privks = vec![];
         for _ in 0..num_blocks {
-            let mblock_privk = StacksPrivateKey::new();
+            let mblock_privk = StacksPrivateKey::random();
             mblock_privks.push(mblock_privk);
         }
 
@@ -5775,7 +5801,7 @@ pub mod test {
 
         let mut mblock_privks = vec![];
         for _ in 0..num_blocks {
-            let mblock_privk = StacksPrivateKey::new();
+            let mblock_privk = StacksPrivateKey::random();
             mblock_privks.push(mblock_privk);
         }
 
@@ -6046,7 +6072,7 @@ pub mod test {
     /// to consider an origin's "next" transaction immediately. Prior behavior would
     /// only do so after processing any other origin's transactions.
     fn test_build_anchored_blocks_incrementing_nonces() {
-        let private_keys: Vec<_> = (0..10).map(|_| StacksPrivateKey::new()).collect();
+        let private_keys: Vec<_> = (0..10).map(|_| StacksPrivateKey::random()).collect();
         let addresses: Vec<_> = private_keys
             .iter()
             .map(|sk| {
@@ -6201,7 +6227,7 @@ pub mod test {
         let mut initial_balances = vec![];
         let num_blocks = 10;
         for i in 0..num_blocks {
-            let pk = StacksPrivateKey::new();
+            let pk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -6433,7 +6459,7 @@ pub mod test {
         let num_blocks = 10;
 
         for _ in 0..num_blocks {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -6586,7 +6612,7 @@ pub mod test {
         let num_blocks = 10;
 
         for _ in 0..num_blocks {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -6730,7 +6756,7 @@ pub mod test {
         let num_blocks = 3;
 
         for _ in 0..num_blocks {
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
             let addr = StacksAddress::from_public_keys(
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 &AddressHashMode::SerializeP2PKH,
@@ -6973,11 +6999,8 @@ pub mod test {
         )
         .unwrap();
 
-        let mut peer_config = TestPeerConfig::new(
-            "test_build_anchored_blocks_stx_transfers_single",
-            2002,
-            2003,
-        );
+        let mut peer_config =
+            TestPeerConfig::new("test_fee_order_mismatch_nonce_order", 2202, 2203);
         peer_config.initial_balances = vec![(addr.to_account_principal(), 1000000000)];
 
         let mut peer = TestPeer::new(peer_config);
@@ -7148,7 +7171,7 @@ pub mod test {
     ) {
         let key_address_pairs: Vec<(Secp256k1PrivateKey, StacksAddress)> = (0..num_users)
             .map(|_user_index| {
-                let privk = StacksPrivateKey::new();
+                let privk = StacksPrivateKey::random();
                 let addr = StacksAddress::from_public_keys(
                     C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                     &AddressHashMode::SerializeP2PKH,
@@ -7219,7 +7242,7 @@ pub mod test {
 
                 let origin_address = tx.origin_address();
                 let origin_nonce = tx.get_origin_nonce();
-                let sponsor_address = tx.sponsor_address().unwrap_or(origin_address);
+                let sponsor_address = tx.sponsor_address().unwrap_or(origin_address.clone());
                 let sponsor_nonce = tx.get_sponsor_nonce().unwrap_or(origin_nonce);
 
                 tx.set_tx_fee(100);
@@ -7233,7 +7256,7 @@ pub mod test {
                     &mut chainstate,
                     &b_1.0,
                     &b_1.1,
-                    txid,
+                    txid.clone(),
                     tx_bytes,
                     tx_fee,
                     height,
@@ -7294,7 +7317,7 @@ pub mod test {
                                             available_tx.tx.tx.clone(),
                                             vec![],
                                             Value::okay(Value::Bool(true)).unwrap(),
-                                            ExecutionCost::zero(),
+                                            ExecutionCost::ZERO,
                                         ),
                                     )
                                     .convert_to_event(),
@@ -7344,12 +7367,10 @@ pub mod test {
 
     lazy_static! {
         static ref CONTRACT_IDENT: QualifiedContractIdentifier = QualifiedContractIdentifier::new(
-            StacksAddress {
-                version: C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
-                bytes: Hash160([1; 20]),
-            }
-            .into(),
-            "scalable-call".into(),
+            StacksAddress::new(C32_ADDRESS_VERSION_TESTNET_SINGLESIG, Hash160([1; 20]))
+                .expect("valid test address")
+                .into(),
+            "scalable-call".try_into().expect("valid test name"),
         );
     }
 

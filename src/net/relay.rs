@@ -3163,9 +3163,11 @@ mod test {
                         .chainstate
                         .with_read_only_clarity_tx(&sortdb.index_conn(), &chain_tip, |clarity_tx| {
                             clarity_tx.with_clarity_db_readonly(|clarity_db| {
-                                clarity_db.get_account_nonce(
-                                    &spending_account.origin_address().unwrap().into(),
-                                )
+                                clarity_db
+                                    .get_account_nonce(
+                                        &spending_account.origin_address().unwrap().into(),
+                                    )
+                                    .unwrap()
                             })
                         })
                         .unwrap();
@@ -3590,7 +3592,7 @@ mod test {
             let sent_txs = RefCell::new(vec![]);
             let done = RefCell::new(false);
             let num_peers = 3;
-            let privk = StacksPrivateKey::new();
+            let privk = StacksPrivateKey::random();
 
             let peers = run_get_blocks_and_microblocks(
                 "test_get_blocks_and_microblocks_peers_broadcast",

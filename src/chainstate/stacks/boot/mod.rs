@@ -28,9 +28,7 @@ use crate::chainstate::stacks::Error;
 use crate::clarity_vm::clarity::ClarityConnection;
 use crate::core::{POX_MAXIMAL_SCALING, POX_THRESHOLD_STEPS_USTX};
 use clarity::vm::contexts::ContractContext;
-use clarity::vm::costs::{
-    cost_functions::ClarityCostFunction, ClarityCostFunctionReference, CostStateSummary,
-};
+use clarity::vm::costs::{cost_functions::ClarityCostFunction, ClarityCostFunctionReference};
 use clarity::vm::database::ClarityDatabase;
 use clarity::vm::database::{NULL_BURN_STATE_DB, NULL_HEADER_DB};
 use clarity::vm::representations::ClarityName;
@@ -59,7 +57,11 @@ pub const BOOT_CODE_COST_VOTING_MAINNET: &'static str = std::include_str!("cost-
 pub const COSTS_1_NAME: &'static str = "costs";
 pub const COSTS_2_NAME: &'static str = "costs-2";
 pub const COSTS_3_NAME: &'static str = "costs-3";
+#[cfg(not(test))]
 pub const BOOT_CODE_SUBNET: &'static str = std::include_str!("subnet.clar");
+#[cfg(test)]
+pub const BOOT_CODE_SUBNET: &'static str =
+    std::include_str!("../../../../tests/fixtures/subnet-clarity2.clar");
 
 pub mod docs;
 
@@ -109,12 +111,16 @@ fn tuple_to_pox_addr(tuple_data: TupleData) -> (AddressHashMode, Hash160) {
         .expect("FATAL: no 'hashbytes' field in pox-addr")
         .to_owned();
 
-    let version_u8 = version_value.expect_buff_padded(1, 0)[0];
+    let version_u8 = version_value
+        .expect_buff_padded(1, 0)
+        .expect("PoX version buffer")[0];
     let version: AddressHashMode = version_u8
         .try_into()
         .expect("FATAL: PoX version is not a supported version byte");
 
-    let hashbytes_vec = hashbytes_value.expect_buff_padded(20, 0);
+    let hashbytes_vec = hashbytes_value
+        .expect_buff_padded(20, 0)
+        .expect("PoX hash buffer");
 
     let mut hashbytes_20 = [0u8; 20];
     hashbytes_20.copy_from_slice(&hashbytes_vec[0..20]);
@@ -151,7 +157,10 @@ impl StacksChainState {
             &NULL_BURN_STATE_DB,
         );
         connection.with_clarity_db_readonly_owned(|mut clarity_db| {
-            (clarity_db.get_total_liquid_ustx(), clarity_db)
+            (
+                clarity_db.get_total_liquid_ustx().expect("liquid supply"),
+                clarity_db,
+            )
         })
     }
 
@@ -169,7 +178,7 @@ impl StacksChainState {
             "pox",
             &format!("(get-stacking-minimum)"),
         )
-        .map(|value| value.expect_u128())
+        .map(|value| value.expect_u128().expect("validated Clarity value"))
     }
 
     pub fn get_total_ustx_stacked(
@@ -189,22 +198,25 @@ impl StacksChainState {
                 clarity_tx.with_readonly_clarity_env(
                     mainnet,
                     chain_id,
-                    ClarityVersion::Clarity1,
                     sender,
                     None,
                     cost_track,
-                    |env| {
+                    |env, context| {
                         env.execute_contract(
+                            context,
                             &contract_identifier,
                             function,
-                            &vec![SymbolicExpression::atom_value(Value::UInt(reward_cycle))],
+                            vec![Value::UInt(reward_cycle)],
                             true,
                         )
+                        .map_err(clarity::vm::errors::ClarityEvalError::from)
                     },
                 )
             })?
-            .ok_or_else(|| Error::NoSuchBlockError)??
-            .expect_u128();
+            .ok_or_else(|| Error::NoSuchBlockError)?
+            .map_err(|e| Error::ClarityError(e.into()))?
+            .expect_u128()
+            .expect("validated Clarity value");
         Ok(result)
     }
 
@@ -222,7 +234,7 @@ impl StacksChainState {
             "pox",
             &format!("(get-total-ustx-stacked u{})", reward_cycle),
         )
-        .map(|value| value.expect_u128())
+        .map(|value| value.expect_u128().expect("validated Clarity value"))
     }
 
     /// Is PoX active in the given reward cycle?
@@ -238,7 +250,7 @@ impl StacksChainState {
             "pox",
             &format!("(is-pox-active u{})", reward_cycle),
         )
-        .map(|value| value.expect_bool())
+        .map(|value| value.expect_bool().expect("validated Clarity value"))
     }
 
     /// Given a threshold and set of registered addresses, return a reward set where
@@ -299,7 +311,8 @@ impl StacksChainState {
                 "pox",
                 &format!("(get-reward-set-size u{})", reward_cycle),
             )?
-            .expect_u128();
+            .expect_u128()
+            .expect("validated Clarity value");
 
         debug!(
             "At block {:?} (reward cycle {}): {} PoX reward addresses",
@@ -318,17 +331,19 @@ impl StacksChainState {
                     &format!("(get-reward-set-pox-address u{} u{})", reward_cycle, i),
                 )?
                 .expect_optional()
+                .expect("PoX optional value")
                 .expect(&format!(
                     "FATAL: missing PoX address in slot {} out of {} in reward cycle {}",
                     i, num_addrs, reward_cycle
                 ))
-                .expect_tuple();
+                .expect_tuple()
+                .expect("validated Clarity value");
 
             let pox_addr_tuple = tuple_data
                 .get("pox-addr")
                 .expect(&format!("FATAL: no 'pox-addr' in return value from (get-reward-set-pox-address u{} u{})", reward_cycle, i))
                 .to_owned()
-                .expect_tuple();
+                .expect_tuple().expect("validated Clarity value");
 
             let (hash_mode, hash) = tuple_to_pox_addr(pox_addr_tuple);
 
@@ -336,7 +351,7 @@ impl StacksChainState {
                 .get("total-ustx")
                 .expect(&format!("FATAL: no 'total-ustx' in return value from (get-reward-set-pox-address u{} u{})", reward_cycle, i))
                 .to_owned()
-                .expect_u128();
+                .expect_u128().expect("validated Clarity value");
 
             let version = match self.mainnet {
                 true => hash_mode.to_version_mainnet(),
@@ -346,9 +361,12 @@ impl StacksChainState {
             test_debug!(
                 "PoX reward address (for {} ustx): {:?}",
                 total_ustx,
-                &StacksAddress::new(version, hash)
+                &StacksAddress::new(version, hash.clone())
             );
-            ret.push((StacksAddress::new(version, hash), total_ustx));
+            ret.push((
+                StacksAddress::new(version, hash).expect("valid PoX address"),
+                total_ustx,
+            ));
         }
 
         Ok(ret)
@@ -391,7 +409,7 @@ pub mod test {
     pub const TESTNET_STACKING_THRESHOLD_25: u128 = 8000;
 
     fn rand_addr() -> StacksAddress {
-        key_to_stacks_addr(&StacksPrivateKey::new())
+        key_to_stacks_addr(&StacksPrivateKey::random())
     }
 
     fn key_to_stacks_addr(key: &StacksPrivateKey) -> StacksAddress {
@@ -829,7 +847,7 @@ pub mod test {
         state
             .get_reward_addresses(burnchain, sortdb, burn_block_height, block_id)
             .and_then(|mut addrs| {
-                addrs.sort_by_key(|k| k.0.bytes.0);
+                addrs.sort_by_key(|k| k.0.bytes().clone().0);
                 Ok(addrs)
             })
     }
@@ -875,7 +893,7 @@ pub mod test {
         let mut missed_initial_blocks = 0;
 
         for tenure_id in 0..num_blocks {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
             let tip =
@@ -904,7 +922,7 @@ pub mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
                     let (anchored_block, _size, _cost) =
@@ -941,7 +959,7 @@ pub mod test {
         let alice = keys.pop().unwrap();
 
         for tenure_id in 0..num_blocks {
-            let microblock_privkey = StacksPrivateKey::new();
+            let microblock_privkey = StacksPrivateKey::random();
             let microblock_pubkeyhash =
                 Hash160::from_node_public_key(&StacksPublicKey::from_private(&microblock_privkey));
             let tip =
@@ -978,7 +996,7 @@ pub mod test {
                         &parent_tip,
                         vrf_proof,
                         tip.total_burn,
-                        microblock_pubkeyhash,
+                        microblock_pubkeyhash.clone(),
                     )
                     .unwrap();
                     let (anchored_block, _size, _cost) =

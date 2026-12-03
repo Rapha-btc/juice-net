@@ -1,0 +1,15 @@
+;; Disposable SIP-009 and Clarity 6 NFT allowance fixture.
+(impl-trait .sip009.nft-trait)
+(define-non-fungible-token collectible uint)
+(unwrap-panic (nft-mint? collectible u1 current-contract))
+(unwrap-panic (nft-mint? collectible u2 current-contract))
+(define-read-only (get-last-token-id) (ok u2))
+(define-read-only (get-token-uri (id uint)) (ok none))
+(define-read-only (get-owner (id uint)) (ok (nft-get-owner? collectible id)))
+(define-public (transfer (id uint) (sender principal) (recipient principal))
+  (begin
+    (asserts! (is-eq tx-sender sender) (err u4))
+    (nft-transfer? collectible id sender recipient)))
+(define-public (send-nft (id uint) (allowed uint) (recipient principal))
+  (as-contract? ((with-nft current-contract "collectible" (list allowed)))
+    (try! (nft-transfer? collectible id tx-sender recipient))))

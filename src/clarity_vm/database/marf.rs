@@ -1,3 +1,10 @@
+use crate::clarity_vm::compat::InterpreterResult;
+use clarity::vm::database::sqlite::{
+    sqlite_get_contract_hash, sqlite_get_metadata, sqlite_get_metadata_manual,
+    sqlite_insert_metadata,
+};
+use clarity::vm::errors::{VmExecutionError, VmInternalError};
+use stacks_common::util::hash::Sha512Trunc256Sum;
 use std::path::PathBuf;
 
 use rusqlite::Connection;
@@ -10,9 +17,7 @@ use clarity::vm::analysis::AnalysisDatabase;
 use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, HeadersDB, SqliteConnection,
 };
-use clarity::vm::errors::{
-    IncomparableError, InterpreterError, InterpreterResult, RuntimeErrorType,
-};
+use clarity::vm::errors::{IncomparableError, RuntimeError, VmInternalError as InterpreterError};
 use clarity::vm::types::QualifiedContractIdentifier;
 
 use crate::chainstate::stacks::index::{ClarityMarfTrieId, MARFValue, TrieMerkleProof};
@@ -87,7 +92,7 @@ impl MarfedKV {
     ) -> InterpreterResult<MarfedKV> {
         let marf = MarfedKV::setup_db(path_str, false, marf_opts)?;
         let chain_tip = match miner_tip {
-            Some(ref miner_tip) => *miner_tip.clone(),
+            Some(miner_tip) => miner_tip.clone(),
             None => StacksBlockId::sentinel(),
         };
 
@@ -101,7 +106,7 @@ impl MarfedKV {
     ) -> InterpreterResult<MarfedKV> {
         let marf = MarfedKV::setup_db(path_str, true, marf_opts)?;
         let chain_tip = match miner_tip {
-            Some(ref miner_tip) => *miner_tip.clone(),
+            Some(miner_tip) => miner_tip.clone(),
             None => StacksBlockId::sentinel(),
         };
 
@@ -287,12 +292,45 @@ impl<'a> ReadOnlyMarfStore<'a> {
 }
 
 impl<'a> ClarityBackingStore for ReadOnlyMarfStore<'a> {
+    fn get_contract_hash(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+    ) -> InterpreterResult<(StacksBlockId, Sha512Trunc256Sum)> {
+        sqlite_get_contract_hash(self, contract)
+    }
+    fn get_metadata(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+    ) -> InterpreterResult<Option<String>> {
+        sqlite_get_metadata(self, contract, key)
+    }
+    fn get_metadata_manual(
+        &mut self,
+        at: u32,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+    ) -> InterpreterResult<Option<String>> {
+        sqlite_get_metadata_manual(self, at, contract, key)
+    }
+    fn insert_metadata(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+        value: &str,
+    ) -> InterpreterResult<()> {
+        Err(VmInternalError::DBError("read-only store".into()).into())
+    }
+
     fn get_side_store(&mut self) -> &Connection {
         self.marf.sqlite_conn()
     }
 
-    fn get_cc_special_cases_handler(&self) -> Option<SpecialCaseHandler> {
-        Some(&handle_contract_call_special_cases)
+    fn get_cc_special_cases_handler(
+        &self,
+        _contract: &QualifiedContractIdentifier,
+    ) -> Option<SpecialCaseHandler> {
+        None
     }
 
     fn set_block_hash(&mut self, bhh: StacksBlockId) -> InterpreterResult<StacksBlockId> {
@@ -301,7 +339,7 @@ impl<'a> ClarityBackingStore for ReadOnlyMarfStore<'a> {
             .map_err(|e| match e {
                 Error::NotFoundError => {
                     test_debug!("No such block {:?} (NotFoundError)", &bhh);
-                    RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
+                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
                 }
                 Error::NonMatchingForks(_bh1, _bh2) => {
                     test_debug!(
@@ -310,12 +348,12 @@ impl<'a> ClarityBackingStore for ReadOnlyMarfStore<'a> {
                         BlockHeaderHash(_bh1),
                         BlockHeaderHash(_bh2)
                     );
-                    RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
+                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
                 }
                 _ => panic!("ERROR: Unexpected MARF failure: {}", e),
             })?;
 
-        let result = Ok(self.chain_tip);
+        let result = Ok(self.chain_tip.clone());
         self.chain_tip = bhh;
 
         result
@@ -382,52 +420,91 @@ impl<'a> ClarityBackingStore for ReadOnlyMarfStore<'a> {
             .expect("Attempted to get the open chain tip from an unopened context.")
     }
 
-    fn get_with_proof(&mut self, key: &str) -> Option<(String, Vec<u8>)> {
-        self.marf
+    fn get_data_with_proof_from_path(
+        &mut self,
+        hash: &TrieHash,
+    ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
+        let found = self
+            .marf
+            .get_with_proof_from_hash(&self.chain_tip, hash)
+            .or_else(|e| match e {
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
+            })
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
+            .map(|(marf_value, proof)| {
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok((data, proof.serialize_to_vec()))
+            })
+            .transpose()
+    }
+    fn get_data_with_proof(
+        &mut self,
+        key: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
+        let found = self
+            .marf
             .get_with_proof(&self.chain_tip, key)
             .or_else(|e| match e {
                 Error::NotFoundError => Ok(None),
-                _ => Err(e),
+                other => Err(other),
             })
-            .expect("ERROR: Unexpected MARF Failure on GET")
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
             .map(|(marf_value, proof)| {
-                let side_key = marf_value.to_hex();
-                let data =
-                    SqliteConnection::get(self.get_side_store(), &side_key).expect(&format!(
-                        "ERROR: MARF contained value_hash not found in side storage: {}",
-                        side_key
-                    ));
-                (data, proof.serialize_to_vec())
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok((data, proof.serialize_to_vec()))
             })
+            .transpose()
     }
 
-    fn get(&mut self, key: &str) -> Option<String> {
-        trace!("MarfedKV get: {:?} tip={}", key, &self.chain_tip);
-        self.marf
+    fn get_data_from_path(&mut self, hash: &TrieHash) -> Result<Option<String>, VmExecutionError> {
+        let found = self
+            .marf
+            .get_from_hash(&self.chain_tip, hash)
+            .or_else(|e| match e {
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
+            })
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
+            .map(|marf_value| {
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok(data)
+            })
+            .transpose()
+    }
+    fn get_data(&mut self, key: &str) -> Result<Option<String>, VmExecutionError> {
+        let found = self
+            .marf
             .get(&self.chain_tip, key)
             .or_else(|e| match e {
-                Error::NotFoundError => {
-                    trace!(
-                        "MarfedKV get {:?} off of {:?}: not found",
-                        key,
-                        &self.chain_tip
-                    );
-                    Ok(None)
-                }
-                _ => Err(e),
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
             })
-            .expect("ERROR: Unexpected MARF Failure on GET")
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
             .map(|marf_value| {
-                let side_key = marf_value.to_hex();
-                trace!("MarfedKV get side-key for {:?}: {:?}", key, &side_key);
-                SqliteConnection::get(self.get_side_store(), &side_key).expect(&format!(
-                    "ERROR: MARF contained value_hash not found in side storage: {}",
-                    side_key
-                ))
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok(data)
             })
+            .transpose()
     }
 
-    fn put_all(&mut self, _items: Vec<(String, String)>) {
+    fn put_all_data(&mut self, _items: Vec<(String, String)>) -> InterpreterResult<()> {
         error!("Attempted to commit changes to read-only MARF");
         panic!("BUG: attempted commit to read-only MARF");
     }
@@ -452,13 +529,15 @@ impl<'a> WritableMarfStore<'a> {
 
     pub fn rollback_unconfirmed(self) {
         debug!("Drop unconfirmed MARF trie {}", &self.chain_tip);
-        SqliteConnection::drop_metadata(self.marf.sqlite_tx(), &self.chain_tip);
+        SqliteConnection::drop_metadata(self.marf.sqlite_tx(), &self.chain_tip)
+            .expect("FATAL: failed to discard MARF metadata");
         self.marf.drop_unconfirmed();
     }
 
     pub fn commit_to(self, final_bhh: &StacksBlockId) {
         debug!("commit_to({})", final_bhh);
-        SqliteConnection::commit_metadata_to(self.marf.sqlite_tx(), &self.chain_tip, final_bhh);
+        SqliteConnection::commit_metadata_to(self.marf.sqlite_tx(), &self.chain_tip, final_bhh)
+            .expect("FATAL: failed to commit MARF metadata");
 
         let _ = self.marf.commit_to(final_bhh).map_err(|e| {
             error!("Failed to commit to MARF block {}: {:?}", &final_bhh, &e);
@@ -494,7 +573,8 @@ impl<'a> WritableMarfStore<'a> {
         //    included in the processed chainstate (like a block constructed during mining)
         //    _if_ for some reason, we do want to be able to access that mined chain state in the future,
         //    we should probably commit the data to a different table which does not have uniqueness constraints.
-        SqliteConnection::drop_metadata(self.marf.sqlite_tx(), &self.chain_tip);
+        SqliteConnection::drop_metadata(self.marf.sqlite_tx(), &self.chain_tip)
+            .expect("FATAL: failed to discard MARF metadata");
         let _ = self.marf.commit_mined(will_move_to).map_err(|e| {
             error!(
                 "Failed to commit to mined MARF block {}: {:?}",
@@ -510,13 +590,43 @@ impl<'a> WritableMarfStore<'a> {
 }
 
 impl<'a> ClarityBackingStore for WritableMarfStore<'a> {
+    fn get_contract_hash(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+    ) -> InterpreterResult<(StacksBlockId, Sha512Trunc256Sum)> {
+        sqlite_get_contract_hash(self, contract)
+    }
+    fn get_metadata(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+    ) -> InterpreterResult<Option<String>> {
+        sqlite_get_metadata(self, contract, key)
+    }
+    fn get_metadata_manual(
+        &mut self,
+        at: u32,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+    ) -> InterpreterResult<Option<String>> {
+        sqlite_get_metadata_manual(self, at, contract, key)
+    }
+    fn insert_metadata(
+        &mut self,
+        contract: &QualifiedContractIdentifier,
+        key: &str,
+        value: &str,
+    ) -> InterpreterResult<()> {
+        sqlite_insert_metadata(self, contract, key, value)
+    }
+
     fn set_block_hash(&mut self, bhh: StacksBlockId) -> InterpreterResult<StacksBlockId> {
         self.marf
             .check_ancestor_block_hash(&bhh)
             .map_err(|e| match e {
                 Error::NotFoundError => {
                     test_debug!("No such block {:?} (NotFoundError)", &bhh);
-                    RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
+                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
                 }
                 Error::NonMatchingForks(_bh1, _bh2) => {
                     test_debug!(
@@ -525,64 +635,106 @@ impl<'a> ClarityBackingStore for WritableMarfStore<'a> {
                         BlockHeaderHash(_bh1),
                         BlockHeaderHash(_bh2)
                     );
-                    RuntimeErrorType::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
+                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
                 }
                 _ => panic!("ERROR: Unexpected MARF failure: {}", e),
             })?;
 
-        let result = Ok(self.chain_tip);
+        let result = Ok(self.chain_tip.clone());
         self.chain_tip = bhh;
 
         result
     }
 
-    fn get_cc_special_cases_handler(&self) -> Option<SpecialCaseHandler> {
-        Some(&handle_contract_call_special_cases)
+    fn get_cc_special_cases_handler(
+        &self,
+        _contract: &QualifiedContractIdentifier,
+    ) -> Option<SpecialCaseHandler> {
+        None
     }
 
-    fn get(&mut self, key: &str) -> Option<String> {
-        trace!("MarfedKV get: {:?} tip={}", key, &self.chain_tip);
-        self.marf
+    fn get_data_from_path(&mut self, hash: &TrieHash) -> Result<Option<String>, VmExecutionError> {
+        let found = self
+            .marf
+            .get_from_hash(&self.chain_tip, hash)
+            .or_else(|e| match e {
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
+            })
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
+            .map(|marf_value| {
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok(data)
+            })
+            .transpose()
+    }
+    fn get_data(&mut self, key: &str) -> Result<Option<String>, VmExecutionError> {
+        let found = self
+            .marf
             .get(&self.chain_tip, key)
             .or_else(|e| match e {
-                Error::NotFoundError => {
-                    trace!(
-                        "MarfedKV get {:?} off of {:?}: not found",
-                        key,
-                        &self.chain_tip
-                    );
-                    Ok(None)
-                }
-                _ => Err(e),
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
             })
-            .expect("ERROR: Unexpected MARF Failure on GET")
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
             .map(|marf_value| {
-                let side_key = marf_value.to_hex();
-                trace!("MarfedKV get side-key for {:?}: {:?}", key, &side_key);
-                SqliteConnection::get(self.marf.sqlite_tx(), &side_key).expect(&format!(
-                    "ERROR: MARF contained value_hash not found in side storage: {}",
-                    side_key
-                ))
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok(data)
             })
+            .transpose()
     }
 
-    fn get_with_proof(&mut self, key: &str) -> Option<(String, Vec<u8>)> {
-        self.marf
+    fn get_data_with_proof_from_path(
+        &mut self,
+        hash: &TrieHash,
+    ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
+        let found = self
+            .marf
+            .get_with_proof_from_hash(&self.chain_tip, hash)
+            .or_else(|e| match e {
+                Error::NotFoundError => Ok(None),
+                other => Err(other),
+            })
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
+            .map(|(marf_value, proof)| {
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok((data, proof.serialize_to_vec()))
+            })
+            .transpose()
+    }
+    fn get_data_with_proof(
+        &mut self,
+        key: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
+        let found = self
+            .marf
             .get_with_proof(&self.chain_tip, key)
             .or_else(|e| match e {
                 Error::NotFoundError => Ok(None),
-                _ => Err(e),
+                other => Err(other),
             })
-            .expect("ERROR: Unexpected MARF Failure on GET")
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        found
             .map(|(marf_value, proof)| {
-                let side_key = marf_value.to_hex();
-                let data =
-                    SqliteConnection::get(self.marf.sqlite_tx(), &side_key).expect(&format!(
-                        "ERROR: MARF contained value_hash not found in side storage: {}",
-                        side_key
-                    ));
-                (data, proof.serialize_to_vec())
+                let data = SqliteConnection::get(self.get_side_store(), &marf_value.to_hex())?
+                    .ok_or_else(|| {
+                        VmInternalError::Expect("MARF value missing from side storage".into())
+                    })?;
+                Ok((data, proof.serialize_to_vec()))
             })
+            .transpose()
     }
 
     fn get_side_store(&mut self) -> &Connection {
@@ -646,18 +798,19 @@ impl<'a> ClarityBackingStore for WritableMarfStore<'a> {
         }
     }
 
-    fn put_all(&mut self, items: Vec<(String, String)>) {
+    fn put_all_data(&mut self, items: Vec<(String, String)>) -> InterpreterResult<()> {
         let mut keys = Vec::new();
         let mut values = Vec::new();
         for (key, value) in items.into_iter() {
             trace!("MarfedKV put '{}' = '{}'", &key, &value);
             let marf_value = MARFValue::from_value(&value);
-            SqliteConnection::put(self.get_side_store(), &marf_value.to_hex(), &value);
+            SqliteConnection::put(self.get_side_store(), &marf_value.to_hex(), &value)?;
             keys.push(key);
             values.push(marf_value);
         }
         self.marf
             .insert_batch(&keys, values)
-            .expect("ERROR: Unexpected MARF Failure");
+            .map_err(|e| VmInternalError::MarfFailure(e.to_string()))?;
+        Ok(())
     }
 }

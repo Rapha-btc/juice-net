@@ -49,7 +49,6 @@ use rusqlite::OptionalExtension;
 use rusqlite::Row;
 use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
-use rusqlite::NO_PARAMS;
 
 use crate::chainstate::stacks::index::marf::MarfConnection;
 use crate::chainstate::stacks::index::marf::MarfTransaction;
@@ -331,7 +330,7 @@ macro_rules! impl_byte_array_from_column {
 fn get_db_path(conn: &Connection) -> Result<String, Error> {
     let sql = "PRAGMA database_list";
     let path: Result<Option<String>, sqlite_error> =
-        conn.query_row_and_then(sql, NO_PARAMS, |row| row.get(2));
+        conn.query_row_and_then(sql, &[] as &[&dyn rusqlite::ToSql], |row| row.get(2));
     match path {
         Ok(Some(path)) => Ok(path),
         Ok(None) => Ok("<unknown>".to_string()),
@@ -380,7 +379,8 @@ where
 {
     log_sql_eqp(conn, sql_query);
     let mut stmt = conn.prepare(sql_query)?;
-    let result = stmt.query_and_then(sql_args, |row| T::from_row(row))?;
+    let result =
+        stmt.query_and_then(rusqlite::params_from_iter(sql_args), |row| T::from_row(row))?;
 
     result.collect()
 }
@@ -394,7 +394,10 @@ where
     T: FromRow<T>,
 {
     log_sql_eqp(conn, sql_query);
-    let query_result = conn.query_row_and_then(sql_query, sql_args, |row| T::from_row(row));
+    let query_result =
+        conn.query_row_and_then(sql_query, rusqlite::params_from_iter(sql_args), |row| {
+            T::from_row(row)
+        });
     match query_result {
         Ok(x) => Ok(Some(x)),
         Err(Error::SqliteError(sqlite_error::QueryReturnedNoRows)) => Ok(None),
@@ -416,7 +419,8 @@ where
 {
     log_sql_eqp(conn, sql_query);
     let mut stmt = conn.prepare(sql_query)?;
-    let mut result = stmt.query_and_then(sql_args, |row| T::from_row(row))?;
+    let mut result =
+        stmt.query_and_then(rusqlite::params_from_iter(sql_args), |row| T::from_row(row))?;
     let mut return_value = None;
     if let Some(value) = result.next() {
         return_value = Some(value?);
@@ -443,7 +447,8 @@ where
 {
     log_sql_eqp(conn, sql_query);
     let mut stmt = conn.prepare(sql_query)?;
-    let mut result = stmt.query_and_then(sql_args, |row| T::from_row(row))?;
+    let mut result =
+        stmt.query_and_then(rusqlite::params_from_iter(sql_args), |row| T::from_row(row))?;
     let mut return_value = None;
     if let Some(value) = result.next() {
         return_value = Some(value?);
@@ -468,7 +473,7 @@ where
 {
     log_sql_eqp(conn, sql_query);
     let mut stmt = conn.prepare(sql_query)?;
-    let mut rows = stmt.query(sql_args)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql_args))?;
 
     // gather
     let mut row_data = vec![];
@@ -488,7 +493,7 @@ where
 {
     log_sql_eqp(conn, sql_query);
     let mut stmt = conn.prepare(sql_query)?;
-    let mut rows = stmt.query(sql_args)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(sql_args))?;
     let mut row_data = vec![];
     while let Some(row) = rows.next().map_err(|e| Error::SqliteError(e))? {
         if row_data.len() > 0 {
@@ -533,7 +538,7 @@ fn inner_sql_pragma(
 
 /// Run a VACUUM command
 pub fn sql_vacuum(conn: &Connection) -> Result<(), Error> {
-    conn.execute("VACUUM", NO_PARAMS)
+    conn.execute("VACUUM", &[] as &[&dyn rusqlite::ToSql])
         .map_err(Error::SqliteError)
         .and_then(|_| Ok(()))
 }
@@ -700,7 +705,7 @@ pub fn sqlite_open<P: AsRef<Path>>(
     flags: OpenFlags,
     foreign_keys: bool,
 ) -> Result<Connection, sqlite_error> {
-    let db = Connection::open_with_flags(path, flags)?;
+    let mut db = Connection::open_with_flags(path, flags)?;
     db.busy_handler(Some(tx_busy_handler))?;
     inner_sql_pragma(&db, "journal_mode", &"WAL")?;
     inner_sql_pragma(&db, "synchronous", &"NORMAL")?;
@@ -829,7 +834,7 @@ impl<'a, C: Clone, T: MarfTrieId> IndexDBTx<'a, C, T> {
             PRIMARY KEY(value_hash)
         );
         "#,
-                NO_PARAMS,
+                &[] as &[&dyn rusqlite::ToSql],
             )
             .map_err(Error::SqliteError)?;
         Ok(())

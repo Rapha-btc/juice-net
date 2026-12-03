@@ -210,7 +210,7 @@ impl PessimisticEstimator {
 
     fn instantiate_db(tx: &SqliteTransaction) -> Result<(), SqliteError> {
         if !Self::db_already_instantiated(tx)? {
-            tx.execute(CREATE_TABLE, rusqlite::NO_PARAMS)?;
+            tx.execute(CREATE_TABLE, &[] as &[&dyn rusqlite::ToSql])?;
         }
 
         Ok(())
@@ -236,6 +236,14 @@ impl PessimisticEstimator {
                     StacksEpochId::Epoch23 => ":2.1",
                     // reuse cost estimates in Epoch24
                     StacksEpochId::Epoch24 => ":2.1",
+                    StacksEpochId::Epoch25 => ":2.5",
+                    StacksEpochId::Epoch30 => ":3.0",
+                    StacksEpochId::Epoch31 => ":3.1",
+                    StacksEpochId::Epoch32 => ":3.2",
+                    StacksEpochId::Epoch33 => ":3.3",
+                    StacksEpochId::Epoch34 => ":3.4",
+                    StacksEpochId::Epoch40 => ":4.0",
+                    StacksEpochId::Epoch41 => ":4.1",
                 };
                 format!(
                     "cc{}:{}:{}.{}",

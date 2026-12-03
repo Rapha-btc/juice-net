@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::build_ast_with_rules;
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -27,7 +28,6 @@ use rusqlite::Connection;
 use rusqlite::OpenFlags;
 use rusqlite::Row;
 use rusqlite::Transaction;
-use rusqlite::NO_PARAMS;
 use util::hash::MerkleTree;
 
 use crate::burnchains::{Address, Burnchain, BurnchainParameters, PoxConstants};
@@ -68,7 +68,6 @@ use crate::util_lib::db::{
 };
 use clarity::vm::analysis::analysis_db::AnalysisDatabase;
 use clarity::vm::analysis::run_analysis;
-use clarity::vm::ast::build_ast_with_rules;
 use clarity::vm::clarity::TransactionConnection;
 use clarity::vm::contexts::OwnedEnvironment;
 use clarity::vm::costs::{ExecutionCost, LimitedCostTracker};
@@ -198,7 +197,15 @@ impl DBConfig {
             StacksEpochId::Epoch21 => self.version == "2",
             StacksEpochId::Epoch22 => self.version == "2",
             StacksEpochId::Epoch23 => self.version == "2",
-            StacksEpochId::Epoch24 => self.version == "2",
+            StacksEpochId::Epoch24
+            | StacksEpochId::Epoch25
+            | StacksEpochId::Epoch30
+            | StacksEpochId::Epoch31
+            | StacksEpochId::Epoch32
+            | StacksEpochId::Epoch33
+            | StacksEpochId::Epoch34
+            | StacksEpochId::Epoch40
+            | StacksEpochId::Epoch41 => self.version == "2",
         }
     }
 }
@@ -918,7 +925,7 @@ impl StacksChainState {
         let config = query_row::<DBConfig, _>(
             conn,
             &"SELECT * FROM db_config LIMIT 1".to_string(),
-            NO_PARAMS,
+            &[] as &[&dyn rusqlite::ToSql],
         )?;
         Ok(config.expect("BUG: no db_config installed"))
     }
@@ -1058,20 +1065,22 @@ impl StacksChainState {
         };
         // Convert a given address to the currently running network mode (mainnet vs testnet).
         // All addresses from the Stacks 1.0 import data should be mainnet, but we'll handle either case.
-        stacks_address.version = if mainnet {
-            match stacks_address.version {
+        let version = if mainnet {
+            match stacks_address.version() {
                 C32_ADDRESS_VERSION_TESTNET_SINGLESIG => C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
                 C32_ADDRESS_VERSION_TESTNET_MULTISIG => C32_ADDRESS_VERSION_MAINNET_MULTISIG,
-                _ => stacks_address.version,
+                _ => stacks_address.version(),
             }
         } else {
-            match stacks_address.version {
+            match stacks_address.version() {
                 C32_ADDRESS_VERSION_MAINNET_SINGLESIG => C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
                 C32_ADDRESS_VERSION_MAINNET_MULTISIG => C32_ADDRESS_VERSION_TESTNET_MULTISIG,
-                _ => stacks_address.version,
+                _ => stacks_address.version(),
             }
         };
-        let principal: PrincipalData = stacks_address.into();
+        let principal: PrincipalData = StacksAddress::new(version, stacks_address.bytes().clone())
+            .expect("valid genesis address")
+            .into();
         return principal;
     }
 
@@ -1091,9 +1100,9 @@ impl StacksChainState {
 
         let boot_code_address = boot_code_addr(mainnet);
 
-        let boot_code_auth = boot_code_tx_auth(boot_code_address);
+        let boot_code_auth = boot_code_tx_auth(boot_code_address.clone());
 
-        let mut boot_code_account = boot_code_acc(boot_code_address, 0);
+        let mut boot_code_account = boot_code_acc(boot_code_address.clone(), 0);
 
         let mut initial_liquid_ustx = 0u128;
         let mut receipts = vec![];
@@ -1125,7 +1134,15 @@ impl StacksChainState {
                         code_body: StacksString::from_str(boot_code_contract)
                             .expect("FATAL: invalid boot code body"),
                     },
-                    None,
+                    Some(
+                        if *boot_code_name == "subnet"
+                            && crate::core::GENESIS_EPOCH >= crate::core::StacksEpochId::Epoch40
+                        {
+                            crate::core::SUBNETS_CLARITY_VERSION
+                        } else {
+                            ClarityVersion::Clarity1
+                        },
+                    ),
                 );
 
                 let boot_code_smart_contract = StacksTransaction::new(
@@ -1208,8 +1225,14 @@ impl StacksChainState {
                             StacksChainState::parse_genesis_address(&schedule.address, mainnet);
                         let value = Value::Tuple(
                             TupleData::from_data(vec![
-                                ("recipient".into(), Value::Principal(stx_address)),
-                                ("amount".into(), Value::UInt(schedule.amount.into())),
+                                (
+                                    "recipient".try_into().expect("valid Clarity name"),
+                                    Value::Principal(stx_address),
+                                ),
+                                (
+                                    "amount".try_into().expect("valid Clarity name"),
+                                    Value::UInt(schedule.amount.into()),
+                                ),
                             ])
                             .unwrap(),
                         );
@@ -1288,25 +1311,59 @@ impl StacksChainState {
 
                                     TupleData::from_data(vec![
                                         (
-                                            "buckets".into(),
+                                            "buckets".try_into().expect("valid Clarity name"),
                                             Value::cons_list(buckets, &epoch).unwrap(),
                                         ),
-                                        ("base".into(), base),
-                                        ("coeff".into(), coeff),
-                                        ("nonalpha-discount".into(), nonalpha_discount),
-                                        ("no-vowel-discount".into(), no_vowel_discount),
+                                        ("base".try_into().expect("valid Clarity name"), base),
+                                        ("coeff".try_into().expect("valid Clarity name"), coeff),
+                                        (
+                                            "nonalpha-discount"
+                                                .try_into()
+                                                .expect("valid Clarity name"),
+                                            nonalpha_discount,
+                                        ),
+                                        (
+                                            "no-vowel-discount"
+                                                .try_into()
+                                                .expect("valid Clarity name"),
+                                            no_vowel_discount,
+                                        ),
                                     ])
                                     .unwrap()
                                 };
 
                                 let namespace_props = Value::Tuple(
                                     TupleData::from_data(vec![
-                                        ("revealed-at".into(), revealed_at),
-                                        ("launched-at".into(), Value::some(launched_at).unwrap()),
-                                        ("lifetime".into(), lifetime),
-                                        ("namespace-import".into(), importer),
-                                        ("can-update-price-function".into(), Value::Bool(true)),
-                                        ("price-function".into(), Value::Tuple(price_function)),
+                                        (
+                                            "revealed-at".try_into().expect("valid Clarity name"),
+                                            revealed_at,
+                                        ),
+                                        (
+                                            "launched-at".try_into().expect("valid Clarity name"),
+                                            Value::some(launched_at).unwrap(),
+                                        ),
+                                        (
+                                            "lifetime".try_into().expect("valid Clarity name"),
+                                            lifetime,
+                                        ),
+                                        (
+                                            "namespace-import"
+                                                .try_into()
+                                                .expect("valid Clarity name"),
+                                            importer,
+                                        ),
+                                        (
+                                            "can-update-price-function"
+                                                .try_into()
+                                                .expect("valid Clarity name"),
+                                            Value::Bool(true),
+                                        ),
+                                        (
+                                            "price-function"
+                                                .try_into()
+                                                .expect("valid Clarity name"),
+                                            Value::Tuple(price_function),
+                                        ),
                                     ])
                                     .unwrap(),
                                 );
@@ -1356,8 +1413,11 @@ impl StacksChainState {
 
                                 let fqn = Value::Tuple(
                                     TupleData::from_data(vec![
-                                        ("namespace".into(), namespace),
-                                        ("name".into(), name),
+                                        (
+                                            "namespace".try_into().expect("valid Clarity name"),
+                                            namespace,
+                                        ),
+                                        ("name".try_into().expect("valid Clarity name"), name),
                                     ])
                                     .unwrap(),
                                 );
@@ -1390,12 +1450,21 @@ impl StacksChainState {
                                 let name_props = Value::Tuple(
                                     TupleData::from_data(vec![
                                         (
-                                            "registered-at".into(),
+                                            "registered-at".try_into().expect("valid Clarity name"),
                                             Value::some(registered_at).unwrap(),
                                         ),
-                                        ("imported-at".into(), Value::none()),
-                                        ("revoked-at".into(), Value::none()),
-                                        ("zonefile-hash".into(), zonefile_hash),
+                                        (
+                                            "imported-at".try_into().expect("valid Clarity name"),
+                                            Value::none(),
+                                        ),
+                                        (
+                                            "revoked-at".try_into().expect("valid Clarity name"),
+                                            Value::none(),
+                                        ),
+                                        (
+                                            "zonefile-hash".try_into().expect("valid Clarity name"),
+                                            zonefile_hash,
+                                        ),
                                     ])
                                     .unwrap(),
                                 );
@@ -1436,7 +1505,7 @@ impl StacksChainState {
                 allocations_tx,
                 allocation_events,
                 Value::okay_true(),
-                ExecutionCost::zero(),
+                ExecutionCost::ZERO,
             );
             receipts.push(allocations_receipt);
 
@@ -1515,7 +1584,7 @@ impl StacksChainState {
                 &mut tx,
                 &parent_hash,
                 &first_tip_info,
-                &ExecutionCost::zero(),
+                &ExecutionCost::ZERO,
             )?;
             tx.commit()?;
         }
@@ -2105,7 +2174,9 @@ impl StacksChainState {
         let height_opt = clarity_tx
             .connection()
             .with_clarity_db_readonly::<_, Result<_, ()>>(|ref mut db| {
-                let height_opt = db.get_microblock_pubkey_hash_height(mblock_pubkey_hash);
+                let height_opt = db
+                    .get_microblock_pubkey_hash_height(mblock_pubkey_hash)
+                    .expect("stored microblock key height");
                 Ok(height_opt)
             })
             .expect("FATAL: failed to query microblock public key hash");

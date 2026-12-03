@@ -222,12 +222,17 @@ impl EventObserver {
         };
 
         let raw_result = {
-            let bytes = receipt.result.serialize_to_vec();
+            let bytes = receipt
+                .result
+                .serialize_to_vec()
+                .expect("valid receipt value");
             bytes_to_hex(&bytes)
         };
         let contract_interface_json = {
             match &receipt.contract_analysis {
-                Some(analysis) => json!(build_contract_interface(analysis)),
+                Some(analysis) => {
+                    json!(build_contract_interface(analysis).expect("analyzed contract interface"))
+                }
                 None => json!(null),
             }
         };
@@ -300,7 +305,9 @@ impl EventObserver {
         let serialized_events: Vec<serde_json::Value> = filtered_events
             .iter()
             .map(|(event_index, (committed, txid, event))| {
-                event.json_serialize(*event_index, txid, *committed)
+                event
+                    .json_serialize(*event_index, txid, *committed)
+                    .expect("valid VM event")
             })
             .collect();
 
@@ -352,7 +359,9 @@ impl EventObserver {
         let serialized_events: Vec<serde_json::Value> = filtered_events
             .iter()
             .map(|(event_index, (committed, txid, event))| {
-                event.json_serialize(*event_index, txid, *committed)
+                event
+                    .json_serialize(*event_index, txid, *committed)
+                    .expect("valid VM event")
             })
             .collect();
 
@@ -652,7 +661,7 @@ impl EventDispatcher {
                         );
                     }
                 }
-                events.push((!receipt.post_condition_aborted, tx_hash, event));
+                events.push((!receipt.post_condition_aborted, tx_hash.clone(), event));
                 for o_i in &self.any_event_observers_lookup {
                     dispatch_matrix[*o_i as usize].insert(i);
                 }
@@ -737,7 +746,7 @@ impl EventDispatcher {
                     &boot_receipts,
                     &winner_txid,
                     &mature_rewards,
-                    parent_burn_block_hash,
+                    parent_burn_block_hash.clone(),
                     parent_burn_block_height,
                     parent_burn_block_timestamp,
                     anchored_consumed,
@@ -797,10 +806,10 @@ impl EventDispatcher {
                 .collect();
 
             observer.send_new_microblocks(
-                parent_index_block_hash,
+                parent_index_block_hash.clone(),
                 filtered_events,
                 &serialized_txs,
-                processed_unconfirmed_state.burn_block_hash,
+                processed_unconfirmed_state.burn_block_hash.clone(),
                 processed_unconfirmed_state.burn_block_height,
                 processed_unconfirmed_state.burn_block_timestamp,
             );

@@ -23,20 +23,35 @@ async fn handle_new_block(
     block: serde_json::Value,
     channel: Arc<dyn BurnchainChannel>,
 ) -> Result<impl warp::Reply, Infallible> {
-    let parsed_block: NewBlock =
-        serde_json::from_str(&block.to_string()).expect("Failed to parse events JSON");
-    info!("handle_new_block receives new block {:?}", &parsed_block);
-    match channel.push_block(parsed_block) {
-        Ok(_) => {}
-        // TODO: It might be possible to return an error from this method for more graceful
-        // failure.
-        Err(e) => panic!("error {:?}", &e),
+    let parsed_block: NewBlock = match serde_json::from_value(block) {
+        Ok(block) => block,
+        Err(error) => {
+            warn!("Rejected malformed L1 block event: {}", error);
+            return Ok(warp::reply::with_status(
+                "Invalid block event",
+                warp::http::StatusCode::BAD_REQUEST,
+            ));
+        }
     };
-    Ok(warp::http::StatusCode::OK)
+    match channel.push_block(parsed_block) {
+        Ok(()) => Ok(warp::reply::with_status("OK", warp::http::StatusCode::OK)),
+        Err(error) => {
+            warn!("L1 event was not accepted: {:?}", error);
+            Ok(warp::reply::with_status(
+                "Block event not accepted",
+                warp::http::StatusCode::CONFLICT,
+            ))
+        }
+    }
 }
 
-async fn handle_any() -> Result<impl warp::Reply, Infallible> {
-    Ok(warp::http::StatusCode::OK)
+async fn handle_any(path: warp::path::FullPath) -> Result<impl warp::Reply, Infallible> {
+    // A malformed /new_block body must not be acknowledged by the generic fallback.
+    Ok(if path.as_str() == "/new_block" {
+        warp::http::StatusCode::BAD_REQUEST
+    } else {
+        warp::http::StatusCode::OK
+    })
 }
 
 /// Define and run the `warp` server.
@@ -54,11 +69,16 @@ async fn serve(
     // create a fall-through handler so that if any of the
     // other endpoints are invoked, the observer just returns 200
     // to the dispatcher
-    let all = new_blocks.or(warp::post().and_then(handle_any));
+    let all = new_blocks.or(warp::post().and(warp::path::full()).and_then(handle_any));
 
     info!("Binding warp server.");
+    let bind_ip = if crate::local_sequencer::enabled() {
+        [127, 0, 0, 1]
+    } else {
+        [0, 0, 0, 0]
+    };
     let (_addr, server) =
-        warp::serve(all).bind_with_graceful_shutdown(([0, 0, 0, 0], observer_port), async {
+        warp::serve(all).bind_with_graceful_shutdown((bind_ip, observer_port), async {
             signal_receiver.await.ok();
         });
 

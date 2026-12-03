@@ -1,0 +1,30 @@
+{
+  "checked_at": "2026-12-03T01:55:51.602222+00:00",
+  "source": "https://api.mainnet.hiro.so/v2/info",
+  "response": {
+    "peer_version": 402653201,
+    "pox_consensus": "6ab5e0d79c235aa8ac4ac8e58deb30182331aa07",
+    "burn_block_height": 978555,
+    "stable_pox_consensus": "ba77ac3d8a1d21f1c654daf401f2653d69762b0a",
+    "stable_burn_block_height": 978548,
+    "server_version": "stacks-node 4.1.0 (982320e, release build, linux [x86_64])",
+    "network_id": 1,
+    "parent_network_id": 3652501241,
+    "stacks_tip_height": 9639073,
+    "stacks_tip": "598889738aeda136e0d8f4d28a85c11adf7764e323173d339ba788ba6cc1e730",
+    "stacks_tip_consensus_hash": "6ab5e0d79c235aa8ac4ac8e58deb30182331aa07",
+    "genesis_chainstate_hash": "74237aa39aa50a83de11a4f53e9d3bb7d43461d1de9873f402e5453ae60bc59b",
+    "unanchored_tip": null,
+    "unanchored_seq": null,
+    "tenure_height": 264201,
+    "exit_at_block_height": null,
+    "is_fully_synced": true,
+    "node_public_key": "031232f7effc35d5959cc5314a0f29a99f244e0dc6cf0d6cfdc8fd0309cd950306",
+    "node_public_key_hash": "b2caca0dad7d375d4e78ecc27f604b22c52d90f1",
+    "last_pox_anchor": {
+      "anchor_block_hash": "5fc430f0c24832344b818ad3a8a7b6906fe408ce090b829bda900991cb826134",
+      "anchor_block_txid": "0762b43923e1ac97d646acf6076258a02e91bc9aacf98b9f73c589eb73c1c8f6"
+    },
+    "stackerdbs": []
+  }
+}

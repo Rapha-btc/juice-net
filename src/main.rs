@@ -672,7 +672,7 @@ simulating a miner.
         .expect("Failed to load chain tip header info")
         .expect("Failed to load chain tip header info");
 
-        let sk = StacksPrivateKey::new();
+        let sk = StacksPrivateKey::random();
         let mut tx_auth = TransactionAuth::from_p2pkh(&sk).unwrap();
         tx_auth.set_origin_nonce(0);
 

@@ -2342,7 +2342,7 @@ mod test {
         .unwrap();
 
         let first_burnchain_block_height = burnchain.first_block_height;
-        let first_burnchain_block_hash = burnchain.first_block_hash;
+        let first_burnchain_block_hash = burnchain.first_block_hash.clone();
 
         let mut boot_data = ChainStateBootData::new(&burnchain, vec![], None);
 
@@ -2516,7 +2516,7 @@ mod test {
                 &burnchain,
                 0x9abcdef0,
                 12350,
-                "http://peer1.com".into(),
+                "http://peer1.com".try_into().expect("valid test name"),
                 &vec![],
                 &vec![],
             );
@@ -2525,7 +2525,7 @@ mod test {
                 &burnchain,
                 0x9abcdef0,
                 12351,
-                "http://peer2.com".into(),
+                "http://peer2.com".try_into().expect("valid test name"),
                 &vec![],
                 &vec![],
             );
@@ -2632,7 +2632,10 @@ mod test {
                         data.handshake.expire_block_height,
                         local_peer_2.private_key_expire
                     );
-                    assert_eq!(data.handshake.data_url, "http://peer2.com".into());
+                    assert_eq!(
+                        data.handshake.data_url,
+                        "http://peer2.com".try_into().expect("valid test name")
+                    );
                     assert_eq!(data.heartbeat_interval, conn_opts.heartbeat);
                 }
                 _ => {
@@ -2646,7 +2649,10 @@ mod test {
                 convo_2.connection.get_public_key().unwrap(),
                 Secp256k1PublicKey::from_private(&local_peer_1.private_key)
             );
-            assert_eq!(convo_2.data_url, "http://peer1.com".into());
+            assert_eq!(
+                convo_2.data_url,
+                "http://peer1.com".try_into().expect("valid test name")
+            );
 
             // convo_1 got updated with convo_2's peer info, as well as heartbeat
             assert_eq!(convo_1.peer_heartbeat, conn_opts.heartbeat);
@@ -2654,7 +2660,10 @@ mod test {
                 convo_1.connection.get_public_key().unwrap(),
                 Secp256k1PublicKey::from_private(&local_peer_2.private_key)
             );
-            assert_eq!(convo_1.data_url, "http://peer2.com".into());
+            assert_eq!(
+                convo_1.data_url,
+                "http://peer2.com".try_into().expect("valid test name")
+            );
         })
     }
 
@@ -2685,7 +2694,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -2694,7 +2703,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -2819,7 +2828,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -2828,7 +2837,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -2951,7 +2960,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -2960,7 +2969,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3084,7 +3093,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3093,7 +3102,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3249,7 +3258,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3258,7 +3267,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3423,7 +3432,7 @@ mod test {
             );
 
             // regenerate keys and expiries in peer 1
-            let new_privkey = Secp256k1PrivateKey::new();
+            let new_privkey = Secp256k1PrivateKey::random();
             {
                 let mut tx = peerdb_1.tx_begin().unwrap();
                 PeerDB::set_local_private_key(&mut tx, &new_privkey, (12350 + i) as u64).unwrap();
@@ -3464,7 +3473,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3473,7 +3482,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12351,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3600,7 +3609,7 @@ mod test {
                 &burnchain,
                 0x9abcdef0,
                 12350,
-                "http://peer1.com".into(),
+                "http://peer1.com".try_into().expect("valid test name"),
                 &vec![],
                 &vec![],
             );
@@ -3609,7 +3618,7 @@ mod test {
                 &burnchain,
                 0x9abcdef0,
                 12351,
-                "http://peer2.com".into(),
+                "http://peer2.com".try_into().expect("valid test name"),
                 &vec![],
                 &vec![],
             );
@@ -3716,7 +3725,10 @@ mod test {
                         data.handshake.expire_block_height,
                         local_peer_2.private_key_expire
                     );
-                    assert_eq!(data.handshake.data_url, "http://peer2.com".into());
+                    assert_eq!(
+                        data.handshake.data_url,
+                        "http://peer2.com".try_into().expect("valid test name")
+                    );
                     assert_eq!(data.heartbeat_interval, conn_opts.heartbeat);
                 }
                 _ => {
@@ -3898,7 +3910,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12352,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -3907,7 +3919,7 @@ mod test {
             &burnchain,
             0x9abcdef0,
             12353,
-            "http://peer2.com".into(),
+            "http://peer2.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         );
@@ -4024,7 +4036,7 @@ mod test {
             0x9abcdef0,
             0,
             12350,
-            "http://peer1.com".into(),
+            "http://peer1.com".try_into().expect("valid test name"),
             &vec![],
             &vec![],
         )

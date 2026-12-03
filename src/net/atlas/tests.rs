@@ -1104,7 +1104,9 @@ fn test_bit_vectors() {
             .insert_uninstantiated_attachment_instance(attachment_instance, false)
             .unwrap();
     }
-    let block_id_1 = uninstantiated_attachment_instances[0].index_block_hash;
+    let block_id_1 = uninstantiated_attachment_instances[0]
+        .index_block_hash
+        .clone();
     let bit_vector = atlas_db
         .get_attachments_available_at_page_index(0, &block_id_1)
         .unwrap();
@@ -1157,7 +1159,9 @@ fn test_bit_vectors() {
         new_attachment_instance_from(&new_attachment_from("facade33"), 14, 2),
         new_attachment_instance_from(&new_attachment_from("facade34"), 15, 2),
     ];
-    let block_id_2 = instantiated_attachment_instances[0].index_block_hash;
+    let block_id_2 = instantiated_attachment_instances[0]
+        .index_block_hash
+        .clone();
     for attachment_instance in instantiated_attachment_instances.iter() {
         atlas_db
             .insert_uninstantiated_attachment_instance(attachment_instance, true)

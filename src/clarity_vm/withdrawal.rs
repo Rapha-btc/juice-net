@@ -74,10 +74,14 @@ pub fn generate_key_from_event(
         if let Value::Tuple(ref mut data) = event_data.value {
             let data_map = &mut data.data_map;
             data_map.insert(
-                "withdrawal-id".into(),
+                "withdrawal-id".try_into().expect("valid Clarity name"),
                 Value::UInt(u128::from(withdrawal_id)),
             );
-            let event_type = data_map.get("type")?.clone().expect_ascii();
+            let event_type = data_map
+                .get("type")?
+                .clone()
+                .expect_ascii()
+                .expect("validated Clarity value");
 
             return match event_type.as_str() {
                 "stx" => Some(make_key_for_stx_withdrawal_event(
@@ -107,13 +111,24 @@ pub fn make_key_for_ft_withdrawal_event(
     withdrawal_id: u32,
     block_height: u64,
 ) -> Value {
-    let sender = data.get("sender").unwrap().clone().expect_principal();
-    let amount = data.get("amount").unwrap().clone().expect_u128();
+    let sender = data
+        .get("sender")
+        .unwrap()
+        .clone()
+        .expect_principal()
+        .expect("validated Clarity value");
+    let amount = data
+        .get("amount")
+        .unwrap()
+        .clone()
+        .expect_u128()
+        .expect("validated Clarity value");
     let contract_identifier = match data
         .get("asset-contract")
         .unwrap()
         .clone()
         .expect_principal()
+        .expect("validated Clarity value")
     {
         PrincipalData::Standard(_) => {
             unreachable!("invalid principal in withdraw event")
@@ -143,13 +158,24 @@ pub fn make_key_for_nft_withdrawal_event(
     withdrawal_id: u32,
     block_height: u64,
 ) -> Value {
-    let sender = data.get("sender").unwrap().clone().expect_principal();
-    let id = data.get("id").unwrap().clone().expect_u128();
+    let sender = data
+        .get("sender")
+        .unwrap()
+        .clone()
+        .expect_principal()
+        .expect("validated Clarity value");
+    let id = data
+        .get("id")
+        .unwrap()
+        .clone()
+        .expect_u128()
+        .expect("validated Clarity value");
     let contract_identifier = match data
         .get("asset-contract")
         .unwrap()
         .clone()
         .expect_principal()
+        .expect("validated Clarity value")
     {
         PrincipalData::Standard(_) => {
             unreachable!("invalid principal in withdraw event")
@@ -177,8 +203,18 @@ pub fn make_key_for_stx_withdrawal_event(
     withdrawal_id: u32,
     block_height: u64,
 ) -> Value {
-    let sender = data.get("sender").unwrap().clone().expect_principal();
-    let amount = data.get("amount").unwrap().clone().expect_u128();
+    let sender = data
+        .get("sender")
+        .unwrap()
+        .clone()
+        .expect_principal()
+        .expect("validated Clarity value");
+    let amount = data
+        .get("amount")
+        .unwrap()
+        .clone()
+        .expect_u128()
+        .expect("validated Clarity value");
 
     info!("Parsed L2 withdrawal event";
           "type" => "stx",
@@ -196,14 +232,26 @@ pub fn make_key_for_stx_withdrawal(
     block_height: u64,
 ) -> Value {
     TupleData::from_data(vec![
-        ("type".into(), clarity_ascii_str("stx")),
-        ("height".into(), Value::UInt(u128::from(block_height))),
         (
-            "withdrawal-id".into(),
+            "type".try_into().expect("valid Clarity name"),
+            clarity_ascii_str("stx"),
+        ),
+        (
+            "height".try_into().expect("valid Clarity name"),
+            Value::UInt(u128::from(block_height)),
+        ),
+        (
+            "withdrawal-id".try_into().expect("valid Clarity name"),
             Value::UInt(u128::from(withdrawal_id)),
         ),
-        ("recipient".into(), Value::Principal(recipient.clone())),
-        ("amount".into(), Value::UInt(amount)),
+        (
+            "recipient".try_into().expect("valid Clarity name"),
+            Value::Principal(recipient.clone()),
+        ),
+        (
+            "amount".try_into().expect("valid Clarity name"),
+            Value::UInt(amount),
+        ),
     ])
     .expect("Withdrawal key tuple is too large for Clarity")
     .into()
@@ -218,15 +266,30 @@ pub fn make_key_for_nft_withdrawal(
 ) -> Value {
     let asset_contract = Value::Principal(PrincipalData::from(contract_identifier.clone()));
     TupleData::from_data(vec![
-        ("type".into(), clarity_ascii_str("nft")),
-        ("asset-contract".into(), asset_contract),
-        ("height".into(), Value::UInt(u128::from(block_height))),
         (
-            "withdrawal-id".into(),
+            "type".try_into().expect("valid Clarity name"),
+            clarity_ascii_str("nft"),
+        ),
+        (
+            "asset-contract".try_into().expect("valid Clarity name"),
+            asset_contract,
+        ),
+        (
+            "height".try_into().expect("valid Clarity name"),
+            Value::UInt(u128::from(block_height)),
+        ),
+        (
+            "withdrawal-id".try_into().expect("valid Clarity name"),
             Value::UInt(u128::from(withdrawal_id)),
         ),
-        ("recipient".into(), Value::Principal(sender.clone())),
-        ("nft-id".into(), Value::UInt(id)),
+        (
+            "recipient".try_into().expect("valid Clarity name"),
+            Value::Principal(sender.clone()),
+        ),
+        (
+            "nft-id".try_into().expect("valid Clarity name"),
+            Value::UInt(id),
+        ),
     ])
     .expect("Withdrawal key tuple is too large for Clarity")
     .into()
@@ -241,22 +304,37 @@ pub fn make_key_for_ft_withdrawal(
 ) -> Value {
     let asset_contract = Value::Principal(PrincipalData::from(contract_identifier.clone()));
     TupleData::from_data(vec![
-        ("type".into(), clarity_ascii_str("ft")),
-        ("asset-contract".into(), asset_contract),
-        ("height".into(), Value::UInt(u128::from(block_height))),
         (
-            "withdrawal-id".into(),
+            "type".try_into().expect("valid Clarity name"),
+            clarity_ascii_str("ft"),
+        ),
+        (
+            "asset-contract".try_into().expect("valid Clarity name"),
+            asset_contract,
+        ),
+        (
+            "height".try_into().expect("valid Clarity name"),
+            Value::UInt(u128::from(block_height)),
+        ),
+        (
+            "withdrawal-id".try_into().expect("valid Clarity name"),
             Value::UInt(u128::from(withdrawal_id)),
         ),
-        ("recipient".into(), Value::Principal(sender.clone())),
-        ("amount".into(), Value::UInt(amount)),
+        (
+            "recipient".try_into().expect("valid Clarity name"),
+            Value::Principal(sender.clone()),
+        ),
+        (
+            "amount".try_into().expect("valid Clarity name"),
+            Value::UInt(amount),
+        ),
     ])
     .expect("Withdrawal key tuple is too large for Clarity")
     .into()
 }
 
 pub fn convert_withdrawal_key_to_bytes(key: &Value) -> Vec<u8> {
-    key.serialize_to_vec()
+    key.serialize_to_vec().expect("valid withdrawal tuple")
 }
 
 /// The order of withdrawal events in the transaction receipts will determine the withdrawal IDs
@@ -345,14 +423,17 @@ mod test {
                 value: Value::Tuple(
                     TupleData::from_data(vec![
                         (
-                            "type".into(),
+                            "type".try_into().expect("valid test name"),
                             Value::string_ascii_from_bytes("stx".to_string().into_bytes()).unwrap(),
                         ),
                         (
-                            "sender".into(),
-                            Value::from(StandardPrincipalData::from(user_addr)),
+                            "sender".try_into().expect("valid test name"),
+                            Value::from(StandardPrincipalData::from(user_addr.clone())),
                         ),
-                        ("amount".into(), Value::UInt(1)),
+                        (
+                            "amount".try_into().expect("valid test name"),
+                            Value::UInt(1),
+                        ),
                     ])
                     .expect("failed to create event tuple"),
                 ),
@@ -363,23 +444,26 @@ mod test {
                 value: Value::Tuple(
                     TupleData::from_data(vec![
                         (
-                            "type".into(),
+                            "type".try_into().expect("valid test name"),
                             Value::string_ascii_from_bytes("ft".to_string().into_bytes()).unwrap(),
                         ),
                         (
-                            "asset-contract".into(),
+                            "asset-contract".try_into().expect("valid test name"),
                             Value::Principal(PrincipalData::Contract(
                                 QualifiedContractIdentifier::new(
-                                    contract_addr.into(),
-                                    ContractName::from("simple-ft"),
+                                    contract_addr.clone().into(),
+                                    ContractName::try_from("simple-ft").expect("valid test name"),
                                 ),
                             )),
                         ),
                         (
-                            "sender".into(),
-                            Value::from(StandardPrincipalData::from(user_addr)),
+                            "sender".try_into().expect("valid test name"),
+                            Value::from(StandardPrincipalData::from(user_addr.clone())),
                         ),
-                        ("amount".into(), Value::UInt(1)),
+                        (
+                            "amount".try_into().expect("valid test name"),
+                            Value::UInt(1),
+                        ),
                     ])
                     .expect("failed to create event tuple"),
                 ),
@@ -390,23 +474,23 @@ mod test {
                 value: Value::Tuple(
                     TupleData::from_data(vec![
                         (
-                            "type".into(),
+                            "type".try_into().expect("valid test name"),
                             Value::string_ascii_from_bytes("nft".to_string().into_bytes()).unwrap(),
                         ),
                         (
-                            "asset-contract".into(),
+                            "asset-contract".try_into().expect("valid test name"),
                             Value::Principal(PrincipalData::Contract(
                                 QualifiedContractIdentifier::new(
-                                    contract_addr.into(),
-                                    ContractName::from("simple-nft"),
+                                    contract_addr.clone().into(),
+                                    ContractName::try_from("simple-nft").expect("valid test name"),
                                 ),
                             )),
                         ),
                         (
-                            "sender".into(),
+                            "sender".try_into().expect("valid test name"),
                             Value::from(StandardPrincipalData::from(user_addr)),
                         ),
-                        ("id".into(), Value::UInt(1)),
+                        ("id".try_into().expect("valid test name"), Value::UInt(1)),
                     ])
                     .expect("failed to create event tuple"),
                 ),
@@ -426,7 +510,7 @@ mod test {
             result: Value::err_none(),
             stx_burned: 0,
             contract_analysis: None,
-            execution_cost: ExecutionCost::zero(),
+            execution_cost: ExecutionCost::ZERO,
             microblock_header: None,
             tx_index: 0,
         };

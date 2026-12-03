@@ -288,7 +288,7 @@ impl AttachmentsDownloader {
 
             // This attachment in refering to an unknown attachment.
             // Let's append it to the batch being constructed in this routine.
-            match attachments_batches.entry(attachment_instance.index_block_hash) {
+            match attachments_batches.entry(attachment_instance.index_block_hash.clone()) {
                 Entry::Occupied(entry) => {
                     entry.into_mut().track_attachment(&attachment_instance);
                 }
@@ -365,7 +365,7 @@ impl AttachmentsBatchStateContext {
                         contract_id: contract_id.clone(),
                         pages: pages.clone(),
                         stacks_block_height: self.attachments_batch.stacks_block_height,
-                        index_block_hash: self.attachments_batch.index_block_hash,
+                        index_block_hash: self.attachments_batch.index_block_hash.clone(),
                         canonical_stacks_tip_height: self
                             .attachments_batch
                             .canonical_stacks_tip_height,
@@ -1026,7 +1026,7 @@ impl Requestable for AttachmentsInventoryRequest {
         }
         HttpRequestType::GetAttachmentsInv(
             HttpRequestMetadata::from_host(peer_host, self.canonical_stacks_tip_height),
-            self.index_block_hash,
+            self.index_block_hash.clone(),
             pages_indexes,
         )
     }
@@ -1087,7 +1087,7 @@ impl Requestable for AttachmentRequest {
     fn make_request_type(&self, peer_host: PeerHost) -> HttpRequestType {
         HttpRequestType::GetAttachment(
             HttpRequestMetadata::from_host(peer_host, self.canonical_stacks_tip_height),
-            self.content_hash,
+            self.content_hash.clone(),
         )
     }
 }

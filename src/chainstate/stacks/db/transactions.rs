@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::{build_ast_with_rules, ASTRules};
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -36,14 +37,12 @@ use crate::util_lib::db::{query_count, query_rows, DBConn};
 use stacks_common::util::hash::to_hex;
 
 use crate::util_lib::strings::{StacksString, VecDisplay};
-use crate::vm::ast::ASTRules;
-pub use clarity::vm::analysis::errors::CheckErrors;
+pub use clarity::vm::analysis::errors::StaticCheckErrorKind;
 use clarity::vm::analysis::run_analysis;
 use clarity::vm::analysis::types::ContractAnalysis;
-use clarity::vm::ast::build_ast_with_rules;
-use clarity::vm::ast::errors::ParseErrors;
+use clarity::vm::ast::errors::ParseErrorKind;
 use clarity::vm::clarity::TransactionConnection;
-use clarity::vm::contexts::{AssetMap, AssetMapEntry, Environment};
+use clarity::vm::contexts::{AssetMap, AssetMapEntry};
 use clarity::vm::contracts::Contract;
 use clarity::vm::costs::cost_functions;
 use clarity::vm::costs::cost_functions::ClarityCostFunction;
@@ -51,7 +50,7 @@ use clarity::vm::costs::runtime_cost;
 use clarity::vm::costs::CostTracker;
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::database::ClarityDatabase;
-use clarity::vm::errors::Error as InterpreterError;
+use clarity::vm::errors::VmExecutionError as InterpreterError;
 use clarity::vm::representations::ClarityName;
 use clarity::vm::representations::ContractName;
 use clarity::vm::types::{
@@ -171,7 +170,7 @@ impl StacksTransactionReceipt {
             result: Value::okay_true(),
             stx_burned: 0,
             contract_analysis: None,
-            execution_cost: ExecutionCost::zero(),
+            execution_cost: ExecutionCost::ZERO,
             microblock_header: None,
             tx_index: 0,
         }
@@ -269,26 +268,44 @@ enum ClarityRuntimeTxError {
     Rejectable(clarity_error),
 }
 
-fn handle_clarity_runtime_error(error: clarity_error) -> ClarityRuntimeTxError {
-    match error {
-        // runtime errors are okay
-        clarity_error::Interpreter(InterpreterError::Runtime(_, _)) => {
+fn handle_clarity_runtime_error(
+    error: clarity_error,
+    epoch: StacksEpochId,
+) -> ClarityRuntimeTxError {
+    use clarity::vm::clarity::{
+        ClarityRuntimeTxError as Disposition, IncludedRuntimeTxError as Included,
+        RejectedRuntimeTxError as Rejected,
+    };
+    match clarity::vm::clarity::handle_clarity_runtime_error(error, epoch) {
+        Disposition::Included(Included::Runtime {
+            error, err_type, ..
+        }) => ClarityRuntimeTxError::Acceptable {
+            error: clarity_error::Interpreter(error),
+            err_type,
+        },
+        Disposition::Included(Included::Analysis { error, .. }) => {
             ClarityRuntimeTxError::Acceptable {
-                error,
-                err_type: "runtime error",
+                error: clarity_error::Interpreter(error.into()),
+                err_type: "runtime check",
             }
         }
-        clarity_error::Interpreter(InterpreterError::ShortReturn(_)) => {
-            ClarityRuntimeTxError::Acceptable {
-                error,
-                err_type: "short return/panic",
-            }
+        Disposition::Included(Included::AbortedByCallback {
+            output,
+            assets_modified,
+            tx_events,
+            ..
+        }) => ClarityRuntimeTxError::AbortedByCallback(output, assets_modified, tx_events),
+        Disposition::Rejected(Rejected::Cost { cost, budget, .. }) => {
+            ClarityRuntimeTxError::CostError(cost, budget)
         }
-        clarity_error::AbortedByCallback(val, assets, events) => {
-            ClarityRuntimeTxError::AbortedByCallback(val, assets, events)
+        Disposition::Rejected(Rejected::Clarity { error, .. }) => {
+            ClarityRuntimeTxError::Rejectable(error)
         }
-        clarity_error::CostError(cost, budget) => ClarityRuntimeTxError::CostError(cost, budget),
-        unhandled_error => ClarityRuntimeTxError::Rejectable(unhandled_error),
+        Disposition::Rejected(Rejected::ExecutionResourceBudgetExceeded { message, .. }) => {
+            ClarityRuntimeTxError::Rejectable(clarity_error::ExecutionResourceBudgetExceeded(
+                message,
+            ))
+        }
     }
 }
 
@@ -377,12 +394,15 @@ impl StacksChainState {
         fee: u64,
         payer_account: StacksAccount,
     ) -> Result<u64, Error> {
-        let (cur_burn_block_height, v1_unlock_ht, v2_unlock_ht) = clarity_tx
-            .with_clarity_db_readonly(|ref mut db| {
+        let (cur_burn_block_height, v1_unlock_ht, v2_unlock_ht, v3_unlock_ht, v4_unlock_ht) =
+            clarity_tx.with_clarity_db_readonly(|ref mut db| {
                 (
-                    db.get_current_burnchain_block_height(),
+                    db.get_current_burnchain_block_height()
+                        .expect("stored burn height"),
                     db.get_v1_unlock_height(),
-                    db.get_v2_unlock_height(),
+                    db.get_v2_unlock_height().expect("stored unlock height"),
+                    db.get_v3_unlock_height().expect("stored unlock height"),
+                    db.get_v4_unlock_height().expect("stored unlock height"),
                 )
             });
 
@@ -392,7 +412,10 @@ impl StacksChainState {
                 cur_burn_block_height as u64,
                 v1_unlock_ht,
                 v2_unlock_ht,
-            );
+                v3_unlock_ht,
+                v4_unlock_ht,
+            )
+            .expect("valid stored STX balance");
 
         if consolidated_balance < fee as u128 {
             return Err(Error::InvalidFee);
@@ -449,192 +472,29 @@ impl StacksChainState {
     /// Return true if they all pass.
     /// Return false if at least one fails.
     fn check_transaction_postconditions(
-        post_conditions: &Vec<TransactionPostCondition>,
+        post_conditions: &[TransactionPostCondition],
         post_condition_mode: &TransactionPostConditionMode,
         origin_account: &StacksAccount,
         asset_map: &AssetMap,
+        epoch: StacksEpochId,
     ) -> bool {
-        let mut checked_fungible_assets: HashMap<PrincipalData, HashSet<AssetIdentifier>> =
-            HashMap::new();
-        let mut checked_nonfungible_assets: HashMap<
-            PrincipalData,
-            HashMap<AssetIdentifier, HashSet<Value>>,
-        > = HashMap::new();
-        let allow_unchecked_assets = *post_condition_mode == TransactionPostConditionMode::Allow;
-
-        for postcond in post_conditions {
-            match postcond {
-                TransactionPostCondition::STX(
-                    ref principal,
-                    ref condition_code,
-                    ref amount_sent_condition,
-                ) => {
-                    let account_principal = principal.to_principal_data(&origin_account.principal);
-
-                    let amount_transferred = asset_map.get_stx(&account_principal).unwrap_or(0);
-                    let amount_burned = asset_map.get_stx_burned(&account_principal).unwrap_or(0);
-
-                    let amount_sent = amount_transferred
-                        .checked_add(amount_burned)
-                        .expect("FATAL: sent waaaaay too much STX");
-
-                    if !condition_code.check(*amount_sent_condition as u128, amount_sent) {
-                        info!(
-                            "Post-condition check failure on STX owned by {}: {:?} {:?} {}",
-                            account_principal, amount_sent_condition, condition_code, amount_sent
-                        );
-                        return false;
-                    }
-
-                    if let Some(ref mut asset_ids) =
-                        checked_fungible_assets.get_mut(&account_principal)
-                    {
-                        if amount_transferred > 0 {
-                            asset_ids.insert(AssetIdentifier::STX());
-                        }
-                        if amount_burned > 0 {
-                            asset_ids.insert(AssetIdentifier::STX_burned());
-                        }
-                    } else {
-                        let mut h = HashSet::new();
-                        if amount_transferred > 0 {
-                            h.insert(AssetIdentifier::STX());
-                        }
-                        if amount_burned > 0 {
-                            h.insert(AssetIdentifier::STX_burned());
-                        }
-                        checked_fungible_assets.insert(account_principal, h);
-                    }
-                }
-                TransactionPostCondition::Fungible(
-                    ref principal,
-                    ref asset_info,
-                    ref condition_code,
-                    ref amount_sent_condition,
-                ) => {
-                    let account_principal = principal.to_principal_data(&origin_account.principal);
-                    let asset_id = AssetIdentifier {
-                        contract_identifier: QualifiedContractIdentifier::new(
-                            StandardPrincipalData::from(asset_info.contract_address.clone()),
-                            asset_info.contract_name.clone(),
-                        ),
-                        asset_name: asset_info.asset_name.clone(),
-                    };
-
-                    let amount_sent = asset_map
-                        .get_fungible_tokens(&account_principal, &asset_id)
-                        .unwrap_or(0);
-                    if !condition_code.check(*amount_sent_condition as u128, amount_sent) {
-                        info!("Post-condition check failure on fungible asset {} owned by {}: {} {:?} {}", &asset_id, account_principal, amount_sent_condition, condition_code, amount_sent);
-                        return false;
-                    }
-
-                    if let Some(ref mut asset_ids) =
-                        checked_fungible_assets.get_mut(&account_principal)
-                    {
-                        asset_ids.insert(asset_id);
-                    } else {
-                        let mut h = HashSet::new();
-                        h.insert(asset_id);
-                        checked_fungible_assets.insert(account_principal, h);
-                    }
-                }
-                TransactionPostCondition::Nonfungible(
-                    ref principal,
-                    ref asset_info,
-                    ref asset_value,
-                    ref condition_code,
-                ) => {
-                    let account_principal = principal.to_principal_data(&origin_account.principal);
-                    let asset_id = AssetIdentifier {
-                        contract_identifier: QualifiedContractIdentifier::new(
-                            StandardPrincipalData::from(asset_info.contract_address.clone()),
-                            asset_info.contract_name.clone(),
-                        ),
-                        asset_name: asset_info.asset_name.clone(),
-                    };
-
-                    let empty_assets = vec![];
-                    let assets_sent = asset_map
-                        .get_nonfungible_tokens(&account_principal, &asset_id)
-                        .unwrap_or(&empty_assets);
-                    if !condition_code.check(asset_value, assets_sent) {
-                        info!("Post-condition check failure on non-fungible asset {} owned by {}: {:?} {:?}", &asset_id, account_principal, &asset_value, condition_code);
-                        return false;
-                    }
-
-                    if let Some(ref mut asset_id_map) =
-                        checked_nonfungible_assets.get_mut(&account_principal)
-                    {
-                        if let Some(ref mut asset_values) = asset_id_map.get_mut(&asset_id) {
-                            asset_values.insert(asset_value.clone());
-                        } else {
-                            let mut asset_set = HashSet::new();
-                            asset_set.insert(asset_value.clone());
-                            asset_id_map.insert(asset_id, asset_set);
-                        }
-                    } else {
-                        let mut asset_id_map = HashMap::new();
-                        let mut asset_set = HashSet::new();
-                        asset_set.insert(asset_value.clone());
-                        asset_id_map.insert(asset_id, asset_set);
-                        checked_nonfungible_assets.insert(account_principal, asset_id_map);
-                    }
-                }
+        match stacks_transactions::check_transaction_postconditions(
+            post_conditions,
+            post_condition_mode,
+            &origin_account.principal,
+            asset_map,
+            epoch,
+        ) {
+            Ok(None) => true,
+            Ok(Some(reason)) => {
+                info!("Post-condition check failure: {}", reason);
+                false
+            }
+            Err(error) => {
+                warn!("Post-condition serialization failure: {}", error);
+                false
             }
         }
-
-        if !allow_unchecked_assets {
-            // make sure every asset transferred is covered by a postcondition
-            let asset_map_copy = (*asset_map).clone();
-            let mut all_assets_sent = asset_map_copy.to_table();
-            for (principal, mut assets) in all_assets_sent.drain() {
-                for (asset_identifier, asset_entry) in assets.drain() {
-                    match asset_entry {
-                        AssetMapEntry::Asset(values) => {
-                            // this is a NFT
-                            if let Some(ref checked_nft_asset_map) =
-                                checked_nonfungible_assets.get(&principal)
-                            {
-                                if let Some(ref nfts) = checked_nft_asset_map.get(&asset_identifier)
-                                {
-                                    // each value must be covered
-                                    for v in values {
-                                        if !nfts.contains(&v) {
-                                            info!("Post-condition check failure: Non-fungible asset {} value {:?} was moved by {} but not checked", &asset_identifier, &v, &principal);
-                                            return false;
-                                        }
-                                    }
-                                } else {
-                                    // no values covered
-                                    info!("Post-condition check failure: No checks for non-fungible asset type {} moved by {}", &asset_identifier, &principal);
-                                    return false;
-                                }
-                            } else {
-                                // no NFT for this principal
-                                info!("Post-condition check failure: No checks for any non-fungible assets, but moved {} by {}", &asset_identifier, &principal);
-                                return false;
-                            }
-                        }
-                        _ => {
-                            // This is STX or a fungible token
-                            if let Some(ref checked_ft_asset_ids) =
-                                checked_fungible_assets.get(&principal)
-                            {
-                                if !checked_ft_asset_ids.contains(&asset_identifier) {
-                                    info!("Post-condition check failure: checks did not cover transfer of {} by {}", &asset_identifier, &principal);
-                                    return false;
-                                }
-                            } else {
-                                info!("Post-condition check failure: No checks for fungible token type {} moved by {}", &asset_identifier, &principal);
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return true;
     }
 
     /// Given two microblock headers, were they signed by the same key?
@@ -675,6 +535,13 @@ impl StacksChainState {
         tx: &StacksTransaction,
         origin_account: &StacksAccount,
     ) -> Result<StacksTransactionReceipt, Error> {
+        let epoch = clarity_tx.get_epoch();
+        stacks_transactions::check_post_conditions_supported_in_epoch(
+            &tx.post_conditions,
+            &tx.post_condition_mode,
+            epoch,
+        )
+        .map_err(|error| Error::InvalidStacksTransaction(error.to_string(), false))?;
         match tx.payload {
             TransactionPayload::TokenTransfer(ref addr, ref amount, ref _memo) => {
                 // post-conditions are not allowed for this variant, since they're non-sensical.
@@ -737,6 +604,7 @@ impl StacksChainState {
                             &tx.post_condition_mode,
                             origin_account,
                             asset_map,
+                            epoch,
                         )
                     },
                 );
@@ -756,7 +624,7 @@ impl StacksChainState {
                               "cost" => ?total_cost);
                         (return_value, asset_map, events)
                     }
-                    Err(e) => match handle_clarity_runtime_error(e) {
+                    Err(e) => match handle_clarity_runtime_error(e, clarity_tx.get_epoch()) {
                         ClarityRuntimeTxError::Acceptable { error, err_type } => {
                             info!("Contract-call processed with {}", err_type;
                                       "contract_name" => %contract_id,
@@ -774,7 +642,7 @@ impl StacksChainState {
                                     tx.clone(),
                                     events,
                                     value.expect("BUG: Post condition contract call must provide would-have-been-returned value"),
-                                    assets.get_stx_burned_total(),
+                                    assets.get_stx_burned_total().map_err(|e| Error::ClarityError(clarity_error::Interpreter(e.into())))?,
                                     total_cost);
                             return Ok(receipt);
                         }
@@ -797,12 +665,21 @@ impl StacksChainState {
                     tx.clone(),
                     events,
                     result,
-                    asset_map.get_stx_burned_total(),
+                    asset_map
+                        .get_stx_burned_total()
+                        .map_err(|e| Error::ClarityError(clarity_error::Interpreter(e.into())))?,
                     total_cost,
                 );
                 Ok(receipt)
             }
             TransactionPayload::SmartContract(ref smart_contract, ref version_opt) => {
+                if let Some(version) = version_opt {
+                    stacks_transactions::check_versioned_deploy_supported_in_epoch(
+                        *version,
+                        clarity_tx.get_epoch(),
+                    )
+                    .map_err(|reason| Error::InvalidStacksTransaction(reason.to_string(), false))?;
+                }
                 let clarity_version = version_opt
                     .unwrap_or(ClarityVersion::default_for_epoch(clarity_tx.get_epoch()));
                 let issuer_principal = match origin_account.principal {
@@ -857,9 +734,13 @@ impl StacksChainState {
                                     // invalidates the block, since this should have prevented the
                                     // block from getting relayed in the first place
                                     if let clarity_error::Parse(ref parse_error) = &other_error {
-                                        match parse_error.err {
-                                            ParseErrors::ExpressionStackDepthTooDeep
-                                            | ParseErrors::VaryExpressionStackDepthTooDeep => {
+                                        match *parse_error.err {
+                                            ParseErrorKind::ExpressionStackDepthTooDeep {
+                                                ..
+                                            }
+                                            | ParseErrorKind::VaryExpressionStackDepthTooDeep {
+                                                ..
+                                            } => {
                                                 info!("Transaction {} is problematic and should have prevented this block from being relayed", tx.txid());
                                                 return Err(Error::ClarityError(other_error));
                                             }
@@ -910,6 +791,7 @@ impl StacksChainState {
                             &tx.post_condition_mode,
                             origin_account,
                             asset_map,
+                            epoch,
                         )
                     },
                 );
@@ -927,7 +809,7 @@ impl StacksChainState {
                             .expect("FATAL: failed to store contract analysis");
                         x
                     }
-                    Err(e) => match handle_clarity_runtime_error(e) {
+                    Err(e) => match handle_clarity_runtime_error(e, clarity_tx.get_epoch()) {
                         ClarityRuntimeTxError::Acceptable { error, err_type } => {
                             info!("Smart-contract processed with {}", err_type;
                                       "contract" => %contract_id,
@@ -940,7 +822,9 @@ impl StacksChainState {
                                 StacksTransactionReceipt::from_condition_aborted_smart_contract(
                                     tx.clone(),
                                     events,
-                                    assets.get_stx_burned_total(),
+                                    assets.get_stx_burned_total().map_err(|e| {
+                                        Error::ClarityError(clarity_error::Interpreter(e.into()))
+                                    })?,
                                     contract_analysis,
                                     total_cost,
                                 );
@@ -966,7 +850,9 @@ impl StacksChainState {
                 let receipt = StacksTransactionReceipt::from_smart_contract(
                     tx.clone(),
                     events,
-                    asset_map.get_stx_burned_total(),
+                    asset_map
+                        .get_stx_burned_total()
+                        .map_err(|e| Error::ClarityError(clarity_error::Interpreter(e.into())))?,
                     contract_analysis,
                     total_cost,
                 );
@@ -1057,10 +943,7 @@ pub mod test {
         .unwrap();
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let addr = auth.origin().address_testnet();
-        let recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
         let mut tx_stx_transfer = StacksTransaction::new(
             TransactionVersion::Testnet,
@@ -1116,12 +999,10 @@ pub mod test {
 
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let recv_addr = PrincipalData::from(QualifiedContractIdentifier {
-            issuer: StacksAddress {
-                version: 1,
-                bytes: Hash160([0xfe; 20]),
-            }
-            .into(),
-            name: "contract-hellow".into(),
+            issuer: StacksAddress::new(1, Hash160([0xfe; 20]))
+                .expect("valid test address")
+                .into(),
+            name: "contract-hellow".try_into().expect("valid test name"),
         });
 
         let mut tx_stx_transfer = StacksTransaction::new(
@@ -1379,10 +1260,7 @@ pub mod test {
         let addr = auth.origin().address_testnet();
         let addr_sponsor = auth.sponsor().unwrap().address_testnet();
 
-        let recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
         let mut tx_stx_transfer = StacksTransaction::new(
             TransactionVersion::Testnet,
@@ -1497,7 +1375,7 @@ pub mod test {
 
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
         let contract_before_res = StacksChainState::get_contract(&mut conn, &contract_id).unwrap();
         assert!(contract_before_res.is_none());
@@ -1587,7 +1465,7 @@ pub mod test {
 
             let _contract_id = QualifiedContractIdentifier::new(
                 StandardPrincipalData::from(addr.clone()),
-                ContractName::from(contract_name.as_str()),
+                ContractName::try_from(contract_name.as_str()).unwrap(),
             );
 
             let account = StacksChainState::get_account(&mut conn, &addr.to_account_principal());
@@ -1686,7 +1564,7 @@ pub mod test {
 
             let contract_id = QualifiedContractIdentifier::new(
                 StandardPrincipalData::from(addr.clone()),
-                ContractName::from(contract_name.as_str()),
+                ContractName::try_from(contract_name.as_str()).unwrap(),
             );
             let contract_before_res =
                 StacksChainState::get_contract(&mut conn, &contract_id).unwrap();
@@ -1769,7 +1647,7 @@ pub mod test {
 
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
         let contract_before_res = StacksChainState::get_contract(&mut conn, &contract_id).unwrap();
         assert!(contract_before_res.is_none());
@@ -1880,7 +1758,7 @@ pub mod test {
 
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
         let contract_before_res = StacksChainState::get_contract(&mut conn, &contract_id).unwrap();
         assert!(contract_before_res.is_none());
@@ -1968,7 +1846,7 @@ pub mod test {
 
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
         let (_fee, _) =
             StacksChainState::process_transaction(&mut conn, &signed_tx, false).unwrap();
@@ -2049,7 +1927,7 @@ pub mod test {
         let addr = auth.origin().address_testnet();
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
 
         let mut tx_contract = StacksTransaction::new(
@@ -2104,7 +1982,7 @@ pub mod test {
         let addr = auth.origin().address_testnet();
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
 
         // for contract-calls
@@ -2330,7 +2208,7 @@ pub mod test {
 
         let contract_id = QualifiedContractIdentifier::new(
             StandardPrincipalData::from(addr_publisher.clone()),
-            ContractName::from("hello-world"),
+            ContractName::try_from("hello-world").expect("valid test name"),
         );
         let contract_before_res = StacksChainState::get_contract(&mut conn, &contract_id).unwrap();
         assert!(contract_before_res.is_none());
@@ -3891,14 +3769,8 @@ pub mod test {
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let addr = auth.origin().address_testnet();
         let origin = addr.to_account_principal();
-        let recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
-        let contract_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0x01; 20]),
-        };
+        let recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
+        let contract_addr = StacksAddress::new(1, Hash160([0x01; 20])).expect("valid test address");
 
         let asset_info_1 = AssetInfo {
             contract_address: contract_addr.clone(),
@@ -3920,7 +3792,7 @@ pub mod test {
 
         let asset_id_1 = AssetIdentifier {
             contract_identifier: QualifiedContractIdentifier::new(
-                StandardPrincipalData::from(asset_info_1.contract_address),
+                StandardPrincipalData::from(asset_info_1.contract_address.clone()),
                 asset_info_1.contract_name.clone(),
             ),
             asset_name: asset_info_1.asset_name.clone(),
@@ -3928,7 +3800,7 @@ pub mod test {
 
         let asset_id_2 = AssetIdentifier {
             contract_identifier: QualifiedContractIdentifier::new(
-                StandardPrincipalData::from(asset_info_2.contract_address),
+                StandardPrincipalData::from(asset_info_2.contract_address.clone()),
                 asset_info_2.contract_name.clone(),
             ),
             asset_name: asset_info_2.asset_name.clone(),
@@ -3936,7 +3808,7 @@ pub mod test {
 
         let _asset_id_3 = AssetIdentifier {
             contract_identifier: QualifiedContractIdentifier::new(
-                StandardPrincipalData::from(asset_info_3.contract_address),
+                StandardPrincipalData::from(asset_info_3.contract_address.clone()),
                 asset_info_3.contract_name.clone(),
             ),
             asset_name: asset_info_3.asset_name.clone(),
@@ -5721,6 +5593,7 @@ pub mod test {
                 mode,
                 origin,
                 &ft_transfer_2,
+                StacksEpochId::Epoch21,
             );
             if result != expected_result {
                 eprintln!(
@@ -5741,14 +5614,8 @@ pub mod test {
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let addr = auth.origin().address_testnet();
         let origin = addr.to_account_principal();
-        let _recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
-        let contract_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0x01; 20]),
-        };
+        let _recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
+        let contract_addr = StacksAddress::new(1, Hash160([0x01; 20])).expect("valid test address");
 
         let asset_info = AssetInfo {
             contract_address: contract_addr.clone(),
@@ -5758,7 +5625,7 @@ pub mod test {
 
         let asset_id = AssetIdentifier {
             contract_identifier: QualifiedContractIdentifier::new(
-                StandardPrincipalData::from(asset_info.contract_address),
+                StandardPrincipalData::from(asset_info.contract_address.clone()),
                 asset_info.contract_name.clone(),
             ),
             asset_name: asset_info.asset_name.clone(),
@@ -6073,6 +5940,7 @@ pub mod test {
                 mode,
                 origin,
                 &nft_transfer_2,
+                StacksEpochId::Epoch21,
             );
             if result != expected_result {
                 eprintln!(
@@ -6093,10 +5961,7 @@ pub mod test {
         let auth = TransactionAuth::from_p2pkh(&privk).unwrap();
         let addr = auth.origin().address_testnet();
         let origin = addr.to_account_principal();
-        let _recv_addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let _recv_addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
 
         // stx-transfer for 123 microstx
         let mut stx_asset_map = AssetMap::new();
@@ -6889,6 +6754,7 @@ pub mod test {
                     post_condition_mode,
                     origin_account,
                     asset_map,
+                    StacksEpochId::Epoch21,
                 );
                 if result != expected_result {
                     eprintln!(
@@ -7031,7 +6897,10 @@ pub mod test {
 
         // make block
         let txs = vec![signed_contract_tx];
-        let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+        let txid_vecs = txs
+            .iter()
+            .map(|tx| tx.txid().as_bytes().to_vec())
+            .collect::<Vec<_>>();
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
 

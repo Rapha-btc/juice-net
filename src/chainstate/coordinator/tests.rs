@@ -395,7 +395,7 @@ fn make_genesis_block_with_recipients(
 
     let parent_stacks_header = StacksHeaderInfo::regtest_genesis();
 
-    let proof = VRF::prove(vrf_key, sortition_tip.sortition_hash.as_bytes());
+    let proof = VRF::prove(vrf_key, sortition_tip.sortition_hash.as_bytes()).unwrap();
 
     let mut builder = StacksBlockBuilder::make_regtest_block_builder(
         &parent_stacks_header,
@@ -419,7 +419,7 @@ fn make_genesis_block_with_recipients(
 
     let commit_op = LeaderBlockCommitOp {
         block_header_hash: block.block_hash(),
-        withdrawal_merkle_root: block.header.withdrawal_merkle_root,
+        withdrawal_merkle_root: block.header.withdrawal_merkle_root.clone(),
         txid: next_txid(),
         burn_header_hash: BurnchainHeaderHash([0; 32]),
     };
@@ -569,7 +569,7 @@ fn make_stacks_block_with_input(
     )
     .unwrap()
     .unwrap();
-    let proof = VRF::prove(vrf_key, sortition_tip.sortition_hash.as_bytes());
+    let proof = VRF::prove(vrf_key, sortition_tip.sortition_hash.as_bytes()).unwrap();
 
     let total_burn = parents_sortition.total_burn;
 
@@ -595,7 +595,7 @@ fn make_stacks_block_with_input(
 
     let commit_op = LeaderBlockCommitOp {
         block_header_hash: block.block_hash(),
-        withdrawal_merkle_root: block.header.withdrawal_merkle_root,
+        withdrawal_merkle_root: block.header.withdrawal_merkle_root.clone(),
         txid: next_txid(),
         burn_header_hash: BurnchainHeaderHash([0; 32]),
     };
@@ -612,7 +612,7 @@ fn test_simple_setup() {
     let _r = std::fs::remove_dir_all(path_blinded);
 
     let vrf_keys: Vec<_> = (0..50).map(|_| VRFPrivateKey::new()).collect();
-    let committers: Vec<_> = (0..50).map(|_| StacksPrivateKey::new()).collect();
+    let committers: Vec<_> = (0..50).map(|_| StacksPrivateKey::random()).collect();
 
     setup_states(
         &[path, path_blinded],
@@ -731,11 +731,10 @@ fn test_simple_setup() {
                     .with_readonly_clarity_env(
                         false,
                         CHAIN_ID_TESTNET,
-                        SUBNETS_CLARITY_VERSION,
                         PrincipalData::parse("SP3Q4A5WWZ80REGBN0ZXNE540ECJ9JZ4A765Q5K2Q").unwrap(),
                         None,
                         LimitedCostTracker::new_free(),
-                        |env| env.eval_raw("block-height")
+                        |env, ctx| env.eval_raw(ctx, "block-height")
                     )
                     .unwrap()
             )
@@ -766,11 +765,10 @@ fn eval_at_chain_tip(chainstate_path: &str, sort_db: &SortitionDB, eval: &str) -
                 conn.with_readonly_clarity_env(
                     false,
                     CHAIN_ID_TESTNET,
-                    SUBNETS_CLARITY_VERSION,
                     PrincipalData::parse("SP3Q4A5WWZ80REGBN0ZXNE540ECJ9JZ4A765Q5K2Q").unwrap(),
                     None,
                     LimitedCostTracker::new_free(),
-                    |env| env.eval_raw(eval),
+                    |env, ctx| env.eval_raw(ctx, eval),
                 )
                 .unwrap()
             },

@@ -47,7 +47,7 @@ use subnet_lib::types::chainstate::StacksAddress;
 use subnet_lib::util::{hash::hex_bytes, hash::to_hex, log, retry::LogReader};
 use subnet_lib::util_lib::strings::StacksString;
 use subnet_lib::vm::{
-    errors::{Error as ClarityError, RuntimeErrorType},
+    errors::{RuntimeError, VmExecutionError as ClarityError},
     types::PrincipalData,
     ClarityName, ContractName, Value,
 };
@@ -172,7 +172,7 @@ block's sqlite database.";
 
 #[derive(Debug)]
 enum CliError {
-    ClarityRuntimeError(RuntimeErrorType),
+    ClarityRuntimeError(RuntimeError),
     ClarityGeneralError(ClarityError),
     Message(String),
     Usage,
@@ -205,8 +205,8 @@ impl From<&str> for CliError {
     }
 }
 
-impl From<RuntimeErrorType> for CliError {
-    fn from(value: RuntimeErrorType) -> Self {
+impl From<RuntimeError> for CliError {
+    fn from(value: RuntimeError) -> Self {
         CliError::ClarityRuntimeError(value)
     }
 }
@@ -564,7 +564,7 @@ fn generate_secret_key(args: &[String], version: TransactionVersion) -> Result<S
         return Err(CliError::Message(format!("USAGE:\n {}", GENERATE_USAGE)));
     }
 
-    let sk = StacksPrivateKey::new();
+    let sk = StacksPrivateKey::random();
     let pk = StacksPublicKey::from_private(&sk);
     let version = match version {
         TransactionVersion::Mainnet => C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
@@ -1078,7 +1078,7 @@ mod test {
                 .contains("Failed to decode hex")
         );
 
-        let sk = StacksPrivateKey::new();
+        let sk = StacksPrivateKey::random();
         let s = format!(
             "{}",
             sign_transaction_single_sig_standard("01zz", &sk).unwrap_err()
@@ -1157,5 +1157,16 @@ mod test {
 
         let result = main_handler(to_string_vec(&header_args)).unwrap();
         eprintln!("result:\n{}", result);
+    }
+}
+
+impl From<subnet_lib::vm::errors::ClarityTypeError> for CliError {
+    fn from(value: subnet_lib::vm::errors::ClarityTypeError) -> Self {
+        CliError::Message(value.to_string())
+    }
+}
+impl From<subnet_lib::vm::errors::ClarityEvalError> for CliError {
+    fn from(value: subnet_lib::vm::errors::ClarityEvalError) -> Self {
+        CliError::Message(value.to_string())
     }
 }

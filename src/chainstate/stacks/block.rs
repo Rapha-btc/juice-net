@@ -302,7 +302,10 @@ impl StacksMessageCodec for StacksBlock {
         }
 
         // header and transactions must be consistent
-        let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+        let txid_vecs = txs
+            .iter()
+            .map(|tx| tx.txid().as_bytes().to_vec())
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
@@ -357,7 +360,7 @@ impl StacksBlock {
         let txids = txs
             .iter()
             .map(|ref tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txids);
         let tx_merkle_root = merkle_tree.root();
         let header = StacksBlockHeader::from_parent(
@@ -739,7 +742,10 @@ impl StacksMessageCodec for StacksMicroblock {
         }
 
         // header and transactions must be consistent
-        let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+        let txid_vecs = txs
+            .iter()
+            .map(|tx| tx.txid().as_bytes().to_vec())
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
@@ -769,7 +775,7 @@ impl StacksMicroblock {
         let txids = txs
             .iter()
             .map(|ref tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txids);
         let tx_merkle_root = merkle_tree.root();
         let header = StacksMicroblockHeader::first_unsigned(parent_block_hash, &tx_merkle_root);
@@ -786,7 +792,7 @@ impl StacksMicroblock {
         let txids = txs
             .iter()
             .map(|ref tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txids);
         let tx_merkle_root = merkle_tree.root();
         let header =
@@ -1144,7 +1150,10 @@ mod test {
                 all_txs[3 * i + 2].clone(),
             ];
 
-            let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+            let txid_vecs = txs
+                .iter()
+                .map(|tx| tx.txid().as_bytes().to_vec())
+                .collect::<Vec<_>>();
 
             let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
             let tx_merkle_root = merkle_tree.root();
@@ -1270,7 +1279,7 @@ mod test {
 
         let block_commit = LeaderBlockCommitOp {
             block_header_hash: header.block_hash(),
-            withdrawal_merkle_root: header.withdrawal_merkle_root,
+            withdrawal_merkle_root: header.withdrawal_merkle_root.clone(),
             txid: Txid::from_bytes_be(
                 &hex_bytes("3c07a0a93360bc85047bbaadd49e30c8af770f73a37e10fec400174d2e5f27cf")
                     .unwrap(),
@@ -1339,10 +1348,7 @@ mod test {
         let mut tx_invalid_coinbase = tx_coinbase.clone();
         tx_invalid_coinbase.anchor_mode = TransactionAnchorMode::OffChainOnly;
 
-        let stx_address = StacksAddress {
-            version: 0,
-            bytes: Hash160([0u8; 20]),
-        };
+        let stx_address = StacksAddress::new(0, Hash160([0u8; 20])).expect("valid test address");
         let mut tx_invalid_anchor = StacksTransaction::new(
             TransactionVersion::Testnet,
             origin_auth.clone(),
@@ -1365,7 +1371,10 @@ mod test {
         let txs_dup = vec![tx_coinbase.clone(), tx_dup.clone(), tx_dup.clone()];
 
         let get_tx_root = |txs: &Vec<StacksTransaction>| {
-            let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+            let txid_vecs = txs
+                .iter()
+                .map(|tx| tx.txid().as_bytes().to_vec())
+                .collect::<Vec<_>>();
 
             let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
             let tx_merkle_root = merkle_tree.root();
@@ -1457,10 +1466,7 @@ mod test {
         let mut tx_coinbase_offchain = tx_coinbase.clone();
         tx_coinbase_offchain.anchor_mode = TransactionAnchorMode::OffChainOnly;
 
-        let stx_address = StacksAddress {
-            version: 0,
-            bytes: Hash160([0u8; 20]),
-        };
+        let stx_address = StacksAddress::new(0, Hash160([0u8; 20])).expect("valid test address");
         let mut tx_invalid_anchor = StacksTransaction::new(
             TransactionVersion::Testnet,
             origin_auth.clone(),
@@ -1482,7 +1488,10 @@ mod test {
         let txs_dup = vec![tx_dup.clone(), tx_dup.clone()];
 
         let get_tx_root = |txs: &Vec<StacksTransaction>| {
-            let txid_vecs = txs.iter().map(|tx| tx.txid().as_bytes().to_vec()).collect();
+            let txid_vecs = txs
+                .iter()
+                .map(|tx| tx.txid().as_bytes().to_vec())
+                .collect::<Vec<_>>();
 
             let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
             let tx_merkle_root = merkle_tree.root();

@@ -1,3 +1,4 @@
+use crate::clarity_vm::compat::{build_ast_with_rules, ASTRules};
 // Copyright (C) 2013-2020 Blockstack PBC, a public benefit corporation
 // Copyright (C) 2020 Stacks Open Internet Foundation
 //
@@ -19,12 +20,12 @@ use crate::clarity_vm::clarity::{ClarityInstance, Error as ClarityError};
 use crate::types::chainstate::BlockHeaderHash;
 use crate::types::chainstate::StacksBlockId;
 use clarity::consts::CHAIN_ID_TESTNET;
-use clarity::vm::ast::{self, ASTRules};
-use clarity::vm::contexts::{Environment, GlobalContext, OwnedEnvironment};
+use clarity::vm::ast::{self};
+use clarity::vm::contexts::{GlobalContext, OwnedEnvironment};
 use clarity::vm::contracts::Contract;
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::database::ClarityDatabase;
-use clarity::vm::errors::{CheckErrors, Error, RuntimeErrorType};
+use clarity::vm::errors::{RuntimeError, StaticCheckErrorKind, VmExecutionError as Error};
 use clarity::vm::representations::SymbolicExpression;
 use clarity::vm::test_util::*;
 use clarity::vm::types::{
@@ -97,7 +98,7 @@ fn test_simple_token_system() {
 
         let tokens_contract = SIMPLE_TOKENS;
 
-        let contract_ast = ast::build_ast_with_rules(
+        let contract_ast = crate::clarity_vm::compat::build_ast_with_rules(
             &contract_identifier,
             tokens_contract,
             &mut (),
@@ -641,7 +642,7 @@ pub fn fcall_memory_test() {
                 )
                 .unwrap_err()
             {
-                ClarityError::AbortedByCallback(..) => true,
+                ClarityError::AbortedByCallback { .. } => true,
                 _ => false,
             });
         });

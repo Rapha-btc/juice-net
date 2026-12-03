@@ -87,7 +87,9 @@ fn make_dummy_transfer_tx(fee: u64) -> StacksTransactionReceipt {
         TransactionVersion::Mainnet,
         TransactionAuth::Standard(TransactionSpendingCondition::new_initial_sighash()),
         TransactionPayload::TokenTransfer(
-            PrincipalData::Standard(StandardPrincipalData(0, [0; 20])),
+            PrincipalData::Standard(
+                StandardPrincipalData::new(0, [0; 20]).expect("valid test principal"),
+            ),
             1,
             TokenTransferMemo([0; 34]),
         ),
@@ -98,7 +100,7 @@ fn make_dummy_transfer_tx(fee: u64) -> StacksTransactionReceipt {
         tx,
         vec![],
         Value::okay(Value::Bool(true)).unwrap(),
-        ExecutionCost::zero(),
+        ExecutionCost::ZERO,
     )
 }
 
@@ -107,9 +109,9 @@ fn make_dummy_cc_tx(fee: u64) -> StacksTransactionReceipt {
         TransactionVersion::Mainnet,
         TransactionAuth::Standard(TransactionSpendingCondition::new_initial_sighash()),
         TransactionPayload::ContractCall(TransactionContractCall {
-            address: StacksAddress::new(0, Hash160([0; 20])),
-            contract_name: "cc-dummy".into(),
-            function_name: "func-name".into(),
+            address: StacksAddress::new(0, Hash160([0; 20])).unwrap(),
+            contract_name: "cc-dummy".try_into().expect("valid test name"),
+            function_name: "func-name".try_into().expect("valid test name"),
             function_args: vec![],
         }),
     );
@@ -119,7 +121,7 @@ fn make_dummy_cc_tx(fee: u64) -> StacksTransactionReceipt {
         vec![],
         Value::okay(Value::Bool(true)).unwrap(),
         0,
-        ExecutionCost::zero(),
+        ExecutionCost::ZERO,
     )
 }
 

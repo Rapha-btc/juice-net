@@ -1,0 +1,29 @@
+[project]
+name = "juice-net-clarity6-parity"
+telemetry = false
+cache_dir = "../artifacts/clarity6-cache"
+
+[contracts.sip010]
+path = "contracts/sip010.clar"
+clarity_version = 6
+epoch = "4.0"
+
+[contracts.sip009]
+path = "contracts/sip009.clar"
+clarity_version = 6
+epoch = "4.0"
+
+[contracts.c6-probe]
+path = "contracts/c6-probe.clar"
+clarity_version = 6
+epoch = "4.0"
+
+[contracts.nft-probe]
+path = "contracts/nft-probe.clar"
+clarity_version = 6
+epoch = "4.0"
+
+[contracts.trait-router]
+path = "contracts/trait-router.clar"
+clarity_version = 6
+epoch = "4.0"

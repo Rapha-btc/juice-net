@@ -43,7 +43,7 @@ use crate::util_lib::strings::StacksString;
 use clarity::vm::contexts::GlobalContext;
 use clarity::vm::costs::CostErrors;
 use clarity::vm::costs::ExecutionCost;
-use clarity::vm::errors::Error as clarity_interpreter_error;
+use clarity::vm::errors::VmExecutionError as clarity_interpreter_error;
 use clarity::vm::representations::{ClarityName, ContractName};
 use clarity::vm::types::{
     PrincipalData, QualifiedContractIdentifier, StandardPrincipalData, Value,
@@ -625,163 +625,12 @@ pub enum TransactionPayloadID {
     VersionedSmartContract = 6,
 }
 
-/// Encoding of an asset type identifier
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AssetInfo {
-    pub contract_address: StacksAddress,
-    pub contract_name: ContractName,
-    pub asset_name: ClarityName,
-}
-
-/// numeric wire-format ID of an asset info type variant
-#[repr(u8)]
-#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
-pub enum AssetInfoID {
-    STX = 0,
-    FungibleAsset = 1,
-    NonfungibleAsset = 2,
-}
-
-impl AssetInfoID {
-    pub fn from_u8(b: u8) -> Option<AssetInfoID> {
-        match b {
-            0 => Some(AssetInfoID::STX),
-            1 => Some(AssetInfoID::FungibleAsset),
-            2 => Some(AssetInfoID::NonfungibleAsset),
-            _ => None,
-        }
-    }
-}
-
-#[repr(u8)]
-#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
-pub enum FungibleConditionCode {
-    SentEq = 0x01,
-    SentGt = 0x02,
-    SentGe = 0x03,
-    SentLt = 0x04,
-    SentLe = 0x05,
-}
-
-impl FungibleConditionCode {
-    pub fn from_u8(b: u8) -> Option<FungibleConditionCode> {
-        match b {
-            0x01 => Some(FungibleConditionCode::SentEq),
-            0x02 => Some(FungibleConditionCode::SentGt),
-            0x03 => Some(FungibleConditionCode::SentGe),
-            0x04 => Some(FungibleConditionCode::SentLt),
-            0x05 => Some(FungibleConditionCode::SentLe),
-            _ => None,
-        }
-    }
-
-    pub fn check(&self, amount_sent_condition: u128, amount_sent: u128) -> bool {
-        match *self {
-            FungibleConditionCode::SentEq => amount_sent == amount_sent_condition,
-            FungibleConditionCode::SentGt => amount_sent > amount_sent_condition,
-            FungibleConditionCode::SentGe => amount_sent >= amount_sent_condition,
-            FungibleConditionCode::SentLt => amount_sent < amount_sent_condition,
-            FungibleConditionCode::SentLe => amount_sent <= amount_sent_condition,
-        }
-    }
-}
-
-#[repr(u8)]
-#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
-pub enum NonfungibleConditionCode {
-    Sent = 0x10,
-    NotSent = 0x11,
-}
-
-impl NonfungibleConditionCode {
-    pub fn from_u8(b: u8) -> Option<NonfungibleConditionCode> {
-        match b {
-            0x10 => Some(NonfungibleConditionCode::Sent),
-            0x11 => Some(NonfungibleConditionCode::NotSent),
-            _ => None,
-        }
-    }
-
-    pub fn was_sent(nft_sent_condition: &Value, nfts_sent: &Vec<Value>) -> bool {
-        for asset_sent in nfts_sent.iter() {
-            if *asset_sent == *nft_sent_condition {
-                // asset was sent, and is no longer owned by this principal
-                return true;
-            }
-        }
-        return false;
-    }
-
-    pub fn check(&self, nft_sent_condition: &Value, nfts_sent: &Vec<Value>) -> bool {
-        match *self {
-            NonfungibleConditionCode::Sent => {
-                NonfungibleConditionCode::was_sent(nft_sent_condition, nfts_sent)
-            }
-            NonfungibleConditionCode::NotSent => {
-                !NonfungibleConditionCode::was_sent(nft_sent_condition, nfts_sent)
-            }
-        }
-    }
-}
-
-/// Post-condition principal.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum PostConditionPrincipal {
-    Origin,
-    Standard(StacksAddress),
-    Contract(StacksAddress, ContractName),
-}
-
-impl PostConditionPrincipal {
-    pub fn to_principal_data(&self, origin_principal: &PrincipalData) -> PrincipalData {
-        match *self {
-            PostConditionPrincipal::Origin => origin_principal.clone(),
-            PostConditionPrincipal::Standard(ref addr) => {
-                PrincipalData::Standard(StandardPrincipalData::from(addr.clone()))
-            }
-            PostConditionPrincipal::Contract(ref addr, ref contract_name) => {
-                PrincipalData::Contract(QualifiedContractIdentifier::new(
-                    StandardPrincipalData::from(addr.clone()),
-                    contract_name.clone(),
-                ))
-            }
-        }
-    }
-}
-
-#[repr(u8)]
-#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
-pub enum PostConditionPrincipalID {
-    Origin = 0x01,
-    Standard = 0x02,
-    Contract = 0x03,
-}
-
-/// Post-condition on a transaction
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum TransactionPostCondition {
-    STX(PostConditionPrincipal, FungibleConditionCode, u64),
-    Fungible(
-        PostConditionPrincipal,
-        AssetInfo,
-        FungibleConditionCode,
-        u64,
-    ),
-    Nonfungible(
-        PostConditionPrincipal,
-        AssetInfo,
-        Value,
-        NonfungibleConditionCode,
-    ),
-}
-
-/// Post-condition modes for unspecified assets
-#[repr(u8)]
-#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
-pub enum TransactionPostConditionMode {
-    Allow = 0x01, // allow any other changes not specified
-    Deny = 0x02,  // deny any other changes not specified
-}
+// Use the released wire types, including SIP-040 and epoch-gated staking conditions.
+pub use stacks_codec::transaction::{
+    AssetInfo, AssetInfoID, FungibleConditionCode, NonfungibleConditionCode,
+    PostConditionPrincipal, PostConditionPrincipalID, TransactionPostCondition,
+    TransactionPostConditionMode,
+};
 
 /// Stacks transaction versions
 #[repr(u8)]
@@ -912,10 +761,7 @@ pub mod test {
         anchor_mode: &TransactionAnchorMode,
         post_condition_mode: &TransactionPostConditionMode,
     ) -> Vec<StacksTransaction> {
-        let addr = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let addr = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let asset_name = ClarityName::try_from("hello-asset").unwrap();
         let asset_value = Value::buff_from(vec![0, 1, 2, 3]).unwrap();
         let contract_name = ContractName::try_from("hello-world").unwrap();
@@ -1021,15 +867,11 @@ pub mod test {
 
         let tx_post_condition_principals = vec![
             PostConditionPrincipal::Origin,
-            PostConditionPrincipal::Standard(StacksAddress {
-                version: 1,
-                bytes: Hash160([1u8; 20]),
-            }),
+            PostConditionPrincipal::Standard(
+                StacksAddress::new(1, Hash160([1u8; 20])).expect("valid test address"),
+            ),
             PostConditionPrincipal::Contract(
-                StacksAddress {
-                    version: 2,
-                    bytes: Hash160([2u8; 20]),
-                },
+                StacksAddress::new(2, Hash160([2u8; 20])).expect("valid test address"),
                 ContractName::try_from("hello-world").unwrap(),
             ),
         ];
@@ -1148,29 +990,23 @@ pub mod test {
             ]);
         }
 
-        let stx_address = StacksAddress {
-            version: 1,
-            bytes: Hash160([0xff; 20]),
-        };
+        let stx_address = StacksAddress::new(1, Hash160([0xff; 20])).expect("valid test address");
         let tx_payloads = vec![
             TransactionPayload::TokenTransfer(
-                stx_address.into(),
+                stx_address.clone().into(),
                 123,
                 TokenTransferMemo([0u8; 34]),
             ),
             TransactionPayload::TokenTransfer(
                 PrincipalData::from(QualifiedContractIdentifier {
                     issuer: stx_address.into(),
-                    name: "hello-contract-name".into(),
+                    name: "hello-contract-name".try_into().expect("valid test name"),
                 }),
                 123,
                 TokenTransferMemo([0u8; 34]),
             ),
             TransactionPayload::ContractCall(TransactionContractCall {
-                address: StacksAddress {
-                    version: 4,
-                    bytes: Hash160([0xfc; 20]),
-                },
+                address: StacksAddress::new(4, Hash160([0xfc; 20])).expect("valid test address"),
                 contract_name: ContractName::try_from("hello-contract-name").unwrap(),
                 function_name: ClarityName::try_from("hello-contract-call").unwrap(),
                 function_args: vec![Value::Int(0)],
@@ -1273,7 +1109,7 @@ pub mod test {
         let txid_vecs = txs_anchored
             .iter()
             .map(|tx| tx.txid().as_bytes().to_vec())
-            .collect();
+            .collect::<Vec<_>>();
 
         let merkle_tree = MerkleTree::<Sha512Trunc256Sum>::new(&txid_vecs);
         let tx_merkle_root = merkle_tree.root();
