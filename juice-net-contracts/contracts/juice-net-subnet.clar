@@ -109,6 +109,9 @@
 (define-map guardians principal bool)
 ;; Bitcoin height at which a withdrawal root was first committed.
 (define-map withdrawal-root-burn-height (buff 32) uint)
+;; Roots revoked while paused. Permanent: the miner re-committing a revoked
+;; root (its challenge window long passed) must not bring it back.
+(define-map revoked-roots (buff 32) bool)
 ;; Key none = STX, (some l1-contract) = that FT. Unset = cannot be withdrawn.
 (define-map daily-caps (optional principal) uint)
 (define-map daily-out { asset: (optional principal), day: uint } uint)
@@ -910,6 +913,8 @@
     (begin
         ;; Check that the user submitted a valid withdrawal root
         (asserts! (is-some (map-get? withdrawal-roots-map withdrawal-root)) (err ERR_INVALID_MERKLE_ROOT))
+        ;; JUICE: a revoked root never pays again, even if re-committed.
+        (asserts! (is-none (map-get? revoked-roots withdrawal-root)) (err ERR_INVALID_MERKLE_ROOT))
 
         ;; JUICE: every withdrawal (STX, FT, NFT) passes here: not while paused,
         ;; and only once the root's challenge window is over.
@@ -971,6 +976,10 @@
 
 (define-read-only (get-withdrawal-root-burn-height (withdrawal-root (buff 32)))
     (map-get? withdrawal-root-burn-height withdrawal-root)
+)
+
+(define-read-only (is-root-revoked (withdrawal-root (buff 32)))
+    (default-to false (map-get? revoked-roots withdrawal-root))
 )
 
 (define-read-only (current-day)
@@ -1046,6 +1055,7 @@
         (asserts! (is-admin contract-caller) (err ERR_UNAUTHORIZED))
         (asserts! (var-get paused) (err ERR_NOT_PAUSED))
         (map-delete withdrawal-roots-map withdrawal-root)
+        (map-set revoked-roots withdrawal-root true)
         (print { event: "juice-revoke-root", withdrawal-root: withdrawal-root })
         (ok true)
     )

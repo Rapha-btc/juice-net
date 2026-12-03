@@ -47,3 +47,8 @@ epoch = "latest"
 path = "contracts/mocks/mock-token.clar"
 clarity_version = 6
 epoch = "latest"
+
+[contracts.juice-net-test-token]
+path = "contracts/juice-net-test-token.clar"
+clarity_version = 6
+epoch = "latest"

@@ -1,0 +1,917 @@
+{
+ "simulation": "https://stxer.xyz/simulations/mainnet/893a829092bc01947e6060598c793455",
+ "passed": 124,
+ "failed": 0,
+ "total": 124,
+ "deployedAs": "unversioned",
+ "sources": {
+  "subnet-traits": {
+   "sourceSha256": "67bb48c41132e388caec8e70b2a309d75ec277df20ac4933b2b17af2ea2114a5",
+   "sourceBytes": 481,
+   "deploySha256": "e19ae31133ba4f25344b2e21199b8081e827df2a779cfe6f2da0d2b06b421d19",
+   "deploySha512_256": "0fa1b103be0053474677583a25fa280cacc0fa2f7a9268d7c7f57c07d3219b0c",
+   "deployBytes": 147
+  },
+  "juice-net-test-token": {
+   "sourceSha256": "07a53feb969622472c99990f6bc328dd8133d1cbb1b1714c2eb260941ad99bba",
+   "sourceBytes": 1358,
+   "deploySha256": "6ad0c67868ae45d2d6abd7861ecbd14aff9b2e7fe408d34eeb52e3d27e12e80a",
+   "deploySha512_256": "09156899531246279353cbdf705c67887f40bdab1f6bc7c092165e6037ee4977",
+   "deployBytes": 1196
+  },
+  "juice-net-subnet": {
+   "sourceSha256": "2fb984007468f3ad94223ece10992c48dbd839b4eeb3ca996ba152e9c77306a6",
+   "sourceBytes": 40715,
+   "deploySha256": "e1cf640a9b9f96a8a05db246d7647e439e6ae6975250db3f84ba73d6fcec9b81",
+   "deploySha512_256": "e2c54ea44e71a6e2b575d4983914620da6756425ab61cd76bbe0c283e9f52908",
+   "deployBytes": 25897
+  }
+ },
+ "groups": {
+  "D deploy (exact ship bytes)": "5/5",
+  "A admin setup": "15/15",
+  "P deposits": "6/6",
+  "C commit-block (Nakamoto chain-tip / height)": "11/11",
+  "W withdrawals (challenge window, replay, caps)": "32/32",
+  "X pause, unpause, revoke": "30/30",
+  "M two-step admin": "9/9",
+  "N no admin path to the escrow": "16/16"
+ },
+ "findings": [
+  "Admin power to steal = update-miner (immediate) + commit a self-paying root. Only the challenge window (min 3 burn blocks) and an independent guardian pausing in time stop it; the admin can also pause/revoke itself. For mainnet: admin = multisig, guardians = parties other than the admin, and consider a delay on update-miner like unpause."
+ ],
+ "notes": [
+  "stacks-block-height in the sim = 9644485; (get-stacks-block-info? id-header-hash stacks-block-height) = none (the current block has no id yet)",
+  "commit-block accepts any PAST Stacks block: target-chain-height < stacks-block-height and target-chain-tip = its id-header-hash (Nakamoto index block hash, StacksBlockId). The current block (no id yet) and future heights give 12, a wrong hash 11. One commit per L1 Stacks block (block-commits is keyed by stacks-block-height; a second commit in the same block -> 1)"
+ ],
+ "rows": [
+  {
+   "n": 1,
+   "group": "D deploy (exact ship bytes)",
+   "label": "D deploy subnet-traits (147 B) as UNVERSIONED",
+   "passed": true,
+   "detail": "{\"Transaction\":{\"Ok\":{\"events\":[],\"post_condition_aborted\":false,\"result\":\"0703\",\"stx_burned\":0,\"execution_cost\":{\"write_length\":163,\"write_count\":2,\"read_length\":1,\"read_count\":1,\"runtime\":13115},\"costs\":11,\"tx_index\":0,\"vm_error\":null}}}"
+  },
+  {
+   "n": 2,
+   "group": "D deploy (exact ship bytes)",
+   "label": "D deploy juice-net-test-token (1196 B) as UNVERSIONED",
+   "passed": true,
+   "detail": "{\"Transaction\":{\"Ok\":{\"events\":[],\"post_condition_aborted\":false,\"result\":\"0703\",\"stx_burned\":0,\"execution_cost\":{\"write_length\":1343,\"write_count\":4,\"read_length\":1,\"read_count\":1,\"runtime\":63237},\"costs\":25,\"tx_index\":0,\"vm_error\":null}}}"
+  },
+  {
+   "n": 3,
+   "group": "D deploy (exact ship bytes)",
+   "label": "D deploy juice-net-subnet (25897 B) as UNVERSIONED",
+   "passed": true,
+   "detail": "{\"Transaction\":{\"Ok\":{\"events\":[],\"post_condition_aborted\":false,\"result\":\"0703\",\"stx_burned\":0,\"execution_cost\":{\"write_length\":30605,\"write_count\":23,\"read_length\":77,\"read_count\":4,\"runtime\":1499163},\"costs\":52,\"tx_index\":0,\"vm_error\":null}}}"
+  },
+  {
+   "n": 4,
+   "group": "D deploy (exact ship bytes)",
+   "label": "D on-chain contract-hash? == sha512/256 of the deploy bytes",
+   "passed": true,
+   "detail": "e2c54ea44e71a6e2b575d4983914620da6756425ab61cd76bbe0c283e9f52908"
+  },
+  {
+   "n": 5,
+   "group": "D deploy (exact ship bytes)",
+   "label": "D initial config: admin = miner = deployer, not paused, challenge 6",
+   "passed": true,
+   "detail": "{\"admin\":\"SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22\",\"challenge-blocks\":\"u6\",\"miner\":\"SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22\",\"paused\":false,\"pending-admin\":null,\"unpause-at\":null}"
+  },
+  {
+   "n": 6,
+   "group": "A admin setup",
+   "label": "A1 STRANGER update-miner -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 7,
+   "group": "A admin setup",
+   "label": "A2 admin update-miner(MINER)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 8,
+   "group": "A admin setup",
+   "label": "A3 STRANGER set-guardian -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 9,
+   "group": "A admin setup",
+   "label": "A4 admin set-guardian(GUARDIAN)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 10,
+   "group": "A admin setup",
+   "label": "A5 set-challenge-blocks 2 (below min 3) -> 107",
+   "passed": true,
+   "detail": "{\"err\":\"u107\"}"
+  },
+  {
+   "n": 11,
+   "group": "A admin setup",
+   "label": "A6 set-challenge-blocks 1009 (above max 1008) -> 107",
+   "passed": true,
+   "detail": "{\"err\":\"u107\"}"
+  },
+  {
+   "n": 12,
+   "group": "A admin setup",
+   "label": "A7 set-challenge-blocks 6",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 13,
+   "group": "A admin setup",
+   "label": "A8 set-daily-cap(test token) before it is registered -> 5",
+   "passed": true,
+   "detail": "{\"err\":\"u5\"}"
+  },
+  {
+   "n": 14,
+   "group": "A admin setup",
+   "label": "A9 STRANGER register-new-ft-contract -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 15,
+   "group": "A admin setup",
+   "label": "A10 admin register-new-ft-contract(test token)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 16,
+   "group": "A admin setup",
+   "label": "A11 register it again -> 6",
+   "passed": true,
+   "detail": "{\"err\":\"u6\"}"
+  },
+  {
+   "n": 17,
+   "group": "A admin setup",
+   "label": "A12 set-daily-cap(STX) 50000000",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 18,
+   "group": "A admin setup",
+   "label": "A13 set-daily-cap(test token) 5000000",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 19,
+   "group": "A admin setup",
+   "label": "A14 STRANGER mints test token -> u2 (deployer only)",
+   "passed": true,
+   "detail": "{\"err\":\"u2\"}"
+  },
+  {
+   "n": 20,
+   "group": "A admin setup",
+   "label": "A15 deployer mints 100 JNTEST to USER",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 21,
+   "group": "P deposits",
+   "label": "P1 STX_WHALE (real mainnet holder) deposit-stx 120 STX",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 22,
+   "group": "P deposits",
+   "label": "P2 bridge holds +120 STX",
+   "passed": true,
+   "detail": "\"u120000000\""
+  },
+  {
+   "n": 23,
+   "group": "P deposits",
+   "label": "P3 STRANGER deposit-stx naming STX_WHALE as sender -> fails (stx-transfer needs tx-sender)",
+   "passed": true,
+   "detail": "{\"err\":\"u4\"}"
+  },
+  {
+   "n": 24,
+   "group": "P deposits",
+   "label": "P4 USER deposit-ft-asset 40 JNTEST",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 25,
+   "group": "P deposits",
+   "label": "P5 bridge holds 40 JNTEST",
+   "passed": true,
+   "detail": "\"u40000000\""
+  },
+  {
+   "n": 26,
+   "group": "P deposits",
+   "label": "P6 deposit-ft-asset of an unregistered token -> 5",
+   "passed": true,
+   "detail": "{\"err\":\"u5\"}"
+  },
+  {
+   "n": 27,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C1 target-chain-height = the current block (no id yet) -> 12",
+   "passed": true,
+   "detail": "{\"err\":\"u12\"}"
+  },
+  {
+   "n": 28,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C2 target-chain-height in the future -> 12",
+   "passed": true,
+   "detail": "{\"err\":\"u12\"}"
+  },
+  {
+   "n": 29,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C3 right height, wrong id-header-hash -> 11",
+   "passed": true,
+   "detail": "{\"err\":\"u11\"}"
+  },
+  {
+   "n": 30,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C4 STRANGER commits (valid tip) -> 2",
+   "passed": true,
+   "detail": "{\"err\":\"u2\"}"
+  },
+  {
+   "n": 31,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C5 admin (not the miner) commits -> 2",
+   "passed": true,
+   "detail": "{\"err\":\"u2\"}"
+  },
+  {
+   "n": 32,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644485,\"burn_height\":978662,\"coinbase_height\":264271,\"index_block_hash\":\"7cf5652eb09b62be50ba5e87b9474cdaf7bc8885c8d91fad084248f8874ed51d\",\"burn_header_hash\":\"9bdb03ea1abcdc7f"
+  },
+  {
+   "n": 33,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C6 MINER commits with tip = (stacks-block-height - 1, its id-header-hash) -> ok",
+   "passed": true,
+   "detail": "{\"ok\":\"d4fc4613312a2f65a2b526c1832790f5d26355df08fa764cccc15b8815df6bc0\"}"
+  },
+  {
+   "n": 34,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C6b a second commit in the same L1 Stacks block -> 1",
+   "passed": true,
+   "detail": "{\"err\":\"u1\"}"
+  },
+  {
+   "n": 35,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644486,\"burn_height\":978663,\"coinbase_height\":264272,\"index_block_hash\":\"e6715189341baed5fe28001ee0e2f926ddfd60e503f33192d6d91e951e30163a\",\"burn_header_hash\":\"6c36c620e06e1e05"
+  },
+  {
+   "n": 36,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C7 MINER commits with an older tip (height - 5) -> ok (any past block passes)",
+   "passed": true,
+   "detail": "{\"ok\":\"0e2d9e19f971d6157301730259e2cb3bc43c12aa557a8a8ecbd9f20ea121b92c\"}"
+  },
+  {
+   "n": 37,
+   "group": "C commit-block (Nakamoto chain-tip / height)",
+   "label": "C8 commit returns the block hash it stored",
+   "passed": true,
+   "detail": "{\"ok\":\"d4fc4613312a2f65a2b526c1832790f5d26355df08fa764cccc15b8815df6bc0\"}"
+  },
+  {
+   "n": 38,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644487,\"burn_height\":978664,\"coinbase_height\":264273,\"index_block_hash\":\"74f7f815aeaa245fca3020f6b8cd5c4176f674437853da60bbdd570ed44ff457\",\"burn_header_hash\":\"79659c4b627d9fd3"
+  },
+  {
+   "n": 39,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W1 MINER commits root L1 (30 STX -> RCPT)",
+   "passed": true,
+   "detail": "{\"ok\":\"621fc54daf70b7c6a3254ebe3e3de6aab0e5330130c1e731352ca4d7cc543467\"}"
+  },
+  {
+   "n": 40,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W2 root L1 burn height recorded = current burn height",
+   "passed": true,
+   "detail": "\"u978664\""
+  },
+  {
+   "n": 41,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W3 withdraw-stx right away -> 102 (challenge window)",
+   "passed": true,
+   "detail": "{\"err\":\"u102\"}"
+  },
+  {
+   "n": 42,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W4 withdraw against an uncommitted root -> 8",
+   "passed": true,
+   "detail": "{\"err\":\"u8\"}"
+  },
+  {
+   "n": 43,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 5 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644488,\"burn_height\":978665,\"coinbase_height\":264274,\"index_block_hash\":\"5cdfda295104ce71f83345883da08a7f556ae88c69541ae5fc5e066cbea27200\",\"burn_header_hash\":\"3ced8ba736def180"
+  },
+  {
+   "n": 44,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W5 after 5 burn blocks -> still 102",
+   "passed": true,
+   "detail": "{\"err\":\"u102\"}"
+  },
+  {
+   "n": 45,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644493,\"burn_height\":978670,\"coinbase_height\":264279,\"index_block_hash\":\"280541aca43ec0407cadbf7160c4baaf8d691e510319ca4c7cd954dcacb4a1d5\",\"burn_header_hash\":\"f238ee0a736c353c"
+  },
+  {
+   "n": 46,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W6 wrong amount for the leaf -> 30",
+   "passed": true,
+   "detail": "{\"err\":\"u30\"}"
+  },
+  {
+   "n": 47,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W7 after 6 burn blocks -> ok, 30 STX paid",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 48,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W8 RCPT +30 STX (anyone can submit; it always pays the leaf's recipient)",
+   "passed": true,
+   "detail": "\"u30000000\""
+  },
+  {
+   "n": 49,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W9 replay the same leaf -> 9",
+   "passed": true,
+   "detail": "{\"err\":\"u9\"}"
+  },
+  {
+   "n": 50,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644494,\"burn_height\":978671,\"coinbase_height\":264280,\"index_block_hash\":\"a2889cf696cbff34f8634077215019f158de970e460424b9cf8a834534652a04\",\"burn_header_hash\":\"120b6b4c55940336"
+  },
+  {
+   "n": 51,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W10 MINER commits root L2 (25 STX)",
+   "passed": true,
+   "detail": "{\"ok\":\"488e16a98e9111dae8bdb79090b722e7f65da446d9fde4c4812d5e057c0c77c5\"}"
+  },
+  {
+   "n": 52,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644495,\"burn_height\":978672,\"coinbase_height\":264281,\"index_block_hash\":\"e05b7eab54d87707fa7fafef19028a4daa9c2cae636b4f08c8d3ccbe027f2ab3\",\"burn_header_hash\":\"e7c6bac16c40d476"
+  },
+  {
+   "n": 53,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W11 25 STX more today (cap 50) -> 104",
+   "passed": true,
+   "detail": "{\"err\":\"u104\"}"
+  },
+  {
+   "n": 54,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644501,\"burn_height\":978678,\"coinbase_height\":264287,\"index_block_hash\":\"e8616e2511e6864c4c0ac66b2bc69ebde40ed949b5bca61789838ce5a1e7b751\",\"burn_header_hash\":\"2d69ecc91b81fdc5"
+  },
+  {
+   "n": 55,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W12 MINER commits a 2-leaf root",
+   "passed": true,
+   "detail": "{\"ok\":\"db96a2a0f98e20b03face5eca797e24d48cc150a6ece16c98f0ea0835fbf15c4\"}"
+  },
+  {
+   "n": 56,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644502,\"burn_height\":978679,\"coinbase_height\":264288,\"index_block_hash\":\"60d9ddd1b19441f006449b9e4d00b649dc9371691706e5f0773b80c4b4b4a53e\",\"burn_header_hash\":\"16c61311d0711b4d"
+  },
+  {
+   "n": 57,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W13 leaf a with sibling b (right) -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 58,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W14 leaf b with a wrong-side sibling -> 7",
+   "passed": true,
+   "detail": "{\"err\":\"u7\"}"
+  },
+  {
+   "n": 59,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W15 leaf b with sibling a (left) -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 60,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644508,\"burn_height\":978685,\"coinbase_height\":264294,\"index_block_hash\":\"04b91f6fd11182a48f9aa57b453c7f8f18531222f46120bc743a644a6442e60f\",\"burn_header_hash\":\"37e7301c4e13f3a9"
+  },
+  {
+   "n": 61,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W16 MINER commits root LF (4 JNTEST -> RCPT)",
+   "passed": true,
+   "detail": "{\"ok\":\"bb5bcb280b89165be4beded5a33779363531c4c232c739aa5672be491f0e4ef4\"}"
+  },
+  {
+   "n": 62,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W17 withdraw-ft-asset right away -> 102",
+   "passed": true,
+   "detail": "{\"err\":\"u102\"}"
+  },
+  {
+   "n": 63,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644509,\"burn_height\":978686,\"coinbase_height\":264295,\"index_block_hash\":\"e5433ca1198e347177ba5770b4b71998410cef904760bc54c56551ec2359fdcd\",\"burn_header_hash\":\"12b89f8945c67e12"
+  },
+  {
+   "n": 64,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W18 withdraw-ft-asset after the window -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 65,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W19 RCPT holds 4 JNTEST, bridge 36",
+   "passed": true,
+   "detail": "[\"u4000000\",\"u36000000\"]"
+  },
+  {
+   "n": 66,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644515,\"burn_height\":978692,\"coinbase_height\":264301,\"index_block_hash\":\"9e425e7f1df1da41ebf2cf567ca5c740681c999957509679824265af70b64a1f\",\"burn_header_hash\":\"6c298803e54023b2"
+  },
+  {
+   "n": 67,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W20 MINER commits root LF2 (2 JNTEST)",
+   "passed": true,
+   "detail": "{\"ok\":\"bdfe3efb4c19873f5226e08a782ad198e2ac1e5265fc1d0049136d111d93bc99\"}"
+  },
+  {
+   "n": 68,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644516,\"burn_height\":978693,\"coinbase_height\":264302,\"index_block_hash\":\"9609991948bc69244be7578a4897e7936fe4361564ad5f4a166bd6465d294df9\",\"burn_header_hash\":\"72f80b5f75ecf81b"
+  },
+  {
+   "n": 69,
+   "group": "W withdrawals (challenge window, replay, caps)",
+   "label": "W21 over the JNTEST daily cap (5) -> 104",
+   "passed": true,
+   "detail": "{\"err\":\"u104\"}"
+  },
+  {
+   "n": 70,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644522,\"burn_height\":978699,\"coinbase_height\":264308,\"index_block_hash\":\"cb581ad0f5b3de734b154790ec5080d52a01cd1708c80580108eacd07e92f794\",\"burn_header_hash\":\"cac3d88c0cb21a50"
+  },
+  {
+   "n": 71,
+   "group": "X pause, unpause, revoke",
+   "label": "X1 MINER commits root LP (5 STX)",
+   "passed": true,
+   "detail": "{\"ok\":\"2d5246f7eb40dee14637a0f86781f6f03b6c22d0aa666869fddb17fb1b656895\"}"
+  },
+  {
+   "n": 72,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644523,\"burn_height\":978700,\"coinbase_height\":264309,\"index_block_hash\":\"de9bdb51447059375cc93bf0cde801b2875e0ed3cc5f58494b45b6bcae9d386a\",\"burn_header_hash\":\"746a80642be8917b"
+  },
+  {
+   "n": 73,
+   "group": "X pause, unpause, revoke",
+   "label": "X2 STRANGER pause -> 108",
+   "passed": true,
+   "detail": "{\"err\":\"u108\"}"
+  },
+  {
+   "n": 74,
+   "group": "X pause, unpause, revoke",
+   "label": "X3 GUARDIAN pause -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 75,
+   "group": "X pause, unpause, revoke",
+   "label": "X4 paused: deposit-stx -> 100",
+   "passed": true,
+   "detail": "{\"err\":\"u100\"}"
+  },
+  {
+   "n": 76,
+   "group": "X pause, unpause, revoke",
+   "label": "X5 paused: deposit-ft-asset -> 100",
+   "passed": true,
+   "detail": "{\"err\":\"u100\"}"
+  },
+  {
+   "n": 77,
+   "group": "X pause, unpause, revoke",
+   "label": "X6 paused: withdraw-stx (window passed) -> 100",
+   "passed": true,
+   "detail": "{\"err\":\"u100\"}"
+  },
+  {
+   "n": 78,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644529,\"burn_height\":978706,\"coinbase_height\":264315,\"index_block_hash\":\"933d4ffcdb28df3571638201398527e182d709bf01f7eb7fd6f25cf47ab9657d\",\"burn_header_hash\":\"ea85fccf886c2f8b"
+  },
+  {
+   "n": 79,
+   "group": "X pause, unpause, revoke",
+   "label": "X7 paused: MINER commit-block still works (node never stalls)",
+   "passed": true,
+   "detail": "{\"ok\":\"6553cba233879a7021d4d5d4b2c225eb8eb1d424f61106e55ab7c323600e6d4c\"}"
+  },
+  {
+   "n": 80,
+   "group": "X pause, unpause, revoke",
+   "label": "X8 GUARDIAN propose-unpause -> 17 (admin only)",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 81,
+   "group": "X pause, unpause, revoke",
+   "label": "X9 GUARDIAN revoke-withdrawal-root -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 82,
+   "group": "X pause, unpause, revoke",
+   "label": "X10 admin revoke-withdrawal-root(LBad) while paused -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 83,
+   "group": "X pause, unpause, revoke",
+   "label": "X11 unpause with no proposal -> 105",
+   "passed": true,
+   "detail": "{\"err\":\"u105\"}"
+  },
+  {
+   "n": 84,
+   "group": "X pause, unpause, revoke",
+   "label": "X12 admin propose-unpause -> ok (burn + 12)",
+   "passed": true,
+   "detail": "{\"ok\":\"u978718\"}"
+  },
+  {
+   "n": 85,
+   "group": "X pause, unpause, revoke",
+   "label": "X13 unpause right away -> 106",
+   "passed": true,
+   "detail": "{\"err\":\"u106\"}"
+  },
+  {
+   "n": 86,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 11 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644530,\"burn_height\":978707,\"coinbase_height\":264316,\"index_block_hash\":\"8f59c21ffa71340229a7643c3b085209a616dacd72dc231103717acd26cb1e75\",\"burn_header_hash\":\"b93140296caab4d9"
+  },
+  {
+   "n": 87,
+   "group": "X pause, unpause, revoke",
+   "label": "X14 after 11 burn blocks -> 106",
+   "passed": true,
+   "detail": "{\"err\":\"u106\"}"
+  },
+  {
+   "n": 88,
+   "group": "X pause, unpause, revoke",
+   "label": "X15 GUARDIAN pauses again (cancels the proposal)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 89,
+   "group": "X pause, unpause, revoke",
+   "label": "X16 proposal cleared by the pause",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 90,
+   "group": "X pause, unpause, revoke",
+   "label": "X17 propose-unpause again",
+   "passed": true,
+   "detail": "{\"ok\":\"u978729\"}"
+  },
+  {
+   "n": 91,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 12 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644541,\"burn_height\":978718,\"coinbase_height\":264327,\"index_block_hash\":\"3ae846ab1c3dfb67eac961ab3bf1eb550a8f1728f2339729a3bb65c016af6948\",\"burn_header_hash\":\"9be28ca7fe9a9b05"
+  },
+  {
+   "n": 92,
+   "group": "X pause, unpause, revoke",
+   "label": "X18 unpause after 12 burn blocks -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 93,
+   "group": "X pause, unpause, revoke",
+   "label": "X19 revoke while not paused -> 101",
+   "passed": true,
+   "detail": "{\"err\":\"u101\"}"
+  },
+  {
+   "n": 94,
+   "group": "X pause, unpause, revoke",
+   "label": "X20 revoked root LBad: withdraw -> 8",
+   "passed": true,
+   "detail": "{\"err\":\"u8\"}"
+  },
+  {
+   "n": 95,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644553,\"burn_height\":978730,\"coinbase_height\":264339,\"index_block_hash\":\"7b6605bcd1f7c6310501d6d32b0f112739c42221434c81a68842e3e37bafdec7\",\"burn_header_hash\":\"cd6c3256fc0776fe"
+  },
+  {
+   "n": 96,
+   "group": "X pause, unpause, revoke",
+   "label": "X21 MINER re-commits the revoked root LBad",
+   "passed": true,
+   "detail": "{\"ok\":\"9abfbf7c7709d21f83c7024d6e2574bca6473ac89a91ff0c005d5c5bdfcb3a86\"}"
+  },
+  {
+   "n": 97,
+   "group": "X pause, unpause, revoke",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644554,\"burn_height\":978731,\"coinbase_height\":264340,\"index_block_hash\":\"bf3362fe84aca84a3f5777c70a2e80f51dd1286de84314dc83f74637ebad6ba6\",\"burn_header_hash\":\"8dbd3c8b1c2130b1"
+  },
+  {
+   "n": 98,
+   "group": "X pause, unpause, revoke",
+   "label": "X22 re-committed revoked root, after a full challenge window: withdraw -> 8 (revoked roots stay dead)",
+   "passed": true,
+   "detail": "{\"err\":\"u8\"}"
+  },
+  {
+   "n": 99,
+   "group": "X pause, unpause, revoke",
+   "label": "X23 good root LP pays after unpause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 100,
+   "group": "M two-step admin",
+   "label": "M1 STRANGER update-admin -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 101,
+   "group": "M two-step admin",
+   "label": "M2 admin update-admin(NEW_ADMIN) proposes",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 102,
+   "group": "M two-step admin",
+   "label": "M3 admin unchanged until accepted",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 103,
+   "group": "M two-step admin",
+   "label": "M4 STRANGER accept-admin -> 109",
+   "passed": true,
+   "detail": "{\"err\":\"u109\"}"
+  },
+  {
+   "n": 104,
+   "group": "M two-step admin",
+   "label": "M5 NEW_ADMIN accept-admin",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 105,
+   "group": "M two-step admin",
+   "label": "M6 admin = NEW_ADMIN, pending cleared",
+   "passed": true,
+   "detail": "{\"admin\":\"SP3YEJ0JYJM1KVNJ94HCVTMA8GF7KJ4FEDSK4BPCN\",\"challenge-blocks\":\"u6\",\"miner\":\"SP19H4R5A58CSW8MCADYZMGP85FN2RZ0Z9Q7AQ9Y1\",\"paused\":false,\"pending-admin\":null,\"unpause-at\":null}"
+  },
+  {
+   "n": 106,
+   "group": "M two-step admin",
+   "label": "M7 old admin set-guardian -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 107,
+   "group": "M two-step admin",
+   "label": "M8 NEW_ADMIN hands admin back (update + accept)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 108,
+   "group": "M two-step admin",
+   "label": "M9 deployer accept-admin",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 109,
+   "group": "N no admin path to the escrow",
+   "label": "N1 set-daily-cap(STX) huge",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 110,
+   "group": "N no admin path to the escrow",
+   "label": "N2 set-challenge-blocks 3 (min)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 111,
+   "group": "N no admin path to the escrow",
+   "label": "N3 set-guardian(D) + pause + propose-unpause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 112,
+   "group": "N no admin path to the escrow",
+   "label": "N4 pause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 113,
+   "group": "N no admin path to the escrow",
+   "label": "N5 revoke a random root",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 114,
+   "group": "N no admin path to the escrow",
+   "label": "N6 propose-unpause",
+   "passed": true,
+   "detail": "{\"ok\":\"u978748\"}"
+  },
+  {
+   "n": 115,
+   "group": "N no admin path to the escrow",
+   "label": "advance 12 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644560,\"burn_height\":978737,\"coinbase_height\":264346,\"index_block_hash\":\"5661e10849371837a2dd8fcaf5b2dd2afae5c33d7360bbbea52a3ef3f871f6a5\",\"burn_header_hash\":\"0804e0686acd8c02"
+  },
+  {
+   "n": 116,
+   "group": "N no admin path to the escrow",
+   "label": "N7 unpause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 117,
+   "group": "N no admin path to the escrow",
+   "label": "N8 register-new-nft-contract (any)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 118,
+   "group": "N no admin path to the escrow",
+   "label": "N9 escrow untouched by every admin function",
+   "passed": true,
+   "detail": "[\"u82000000\",\"u36000000\",{\"stx\":\"u82000000\",\"tk\":\"u36000000\"}]"
+  },
+  {
+   "n": 119,
+   "group": "N no admin path to the escrow",
+   "label": "N10 admin update-miner(admin) is immediate",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 120,
+   "group": "N no admin path to the escrow",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9644572,\"burn_height\":978749,\"coinbase_height\":264358,\"index_block_hash\":\"444e7d0d56afdbfe1fcdd1cd1313ba66957d9c07ad2125364de7de95015da91d\",\"burn_header_hash\":\"49dcb19dc1c0b62d"
+  },
+  {
+   "n": 121,
+   "group": "N no admin path to the escrow",
+   "label": "N11 admin-as-miner commits a root paying itself",
+   "passed": true,
+   "detail": "{\"ok\":\"63a899673019071f1a74dded29dc4ecdc351546fca88d184dcf61e4e7db90ba6\"}"
+  },
+  {
+   "n": 122,
+   "group": "N no admin path to the escrow",
+   "label": "N12 it cannot pay inside the challenge window -> 102",
+   "passed": true,
+   "detail": "{\"err\":\"u102\"}"
+  },
+  {
+   "n": 123,
+   "group": "N no admin path to the escrow",
+   "label": "N13 a GUARDIAN pauses inside the window",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 124,
+   "group": "N no admin path to the escrow",
+   "label": "N14 paused: the self-paying withdrawal -> 100",
+   "passed": true,
+   "detail": "{\"err\":\"u100\"}"
+  }
+ ]
+}
