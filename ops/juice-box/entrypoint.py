@@ -11,15 +11,17 @@ def render():
     data = pathlib.Path(os.environ['JUICE_DATA_DIR']).resolve()
     data.mkdir(parents=True, exist_ok=True)
     bridge = os.environ['JUICE_BRIDGE']
-    if not re.fullmatch(r'SP[0-9A-Z]+\.[a-zA-Z][a-zA-Z0-9_-]*', bridge):
-        raise ValueError('Expected a mainnet bridge contract principal')
+    prefix = 'ST' if os.environ.get('JUICE_L1_NETWORK') == 'testnet' else 'SP'
+    if not re.fullmatch(prefix+r'[0-9A-Z]+\.[a-zA-Z][a-zA-Z0-9_-]*', bridge):
+        raise ValueError('Bridge principal must match the configured L1 network')
     # JSON strings are valid TOML basic strings; escape path, never interpolate untrusted TOML.
     import json
     q = json.dumps
+    bind = "0.0.0.0" if os.environ.get("JUICE_CONTAINER_ISOLATED") == "1" else "127.0.0.1"
     return f'''[node]
 working_dir = {q(str(data))}
-rpc_bind = "127.0.0.1:30443"
-p2p_bind = "127.0.0.1:30444"
+rpc_bind = "{bind}:30443"
+p2p_bind = "{bind}:30444"
 data_url = "http://127.0.0.1:30443"
 p2p_address = "127.0.0.1:30444"
 seed = {q(secret('JUICE_NODE_SEED_FILE'))}

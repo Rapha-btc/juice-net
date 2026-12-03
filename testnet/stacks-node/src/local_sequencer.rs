@@ -18,6 +18,10 @@ pub fn enabled() -> bool {
     cfg!(feature = "juice-local-sequencer")
         && std::env::var("JUICE_LOCAL_SEQUENCER").as_deref() == Ok("1")
 }
+/// Container bridge network only; observer auth remains mandatory.
+pub fn isolated_container() -> bool {
+    enabled() && std::env::var("JUICE_CONTAINER_ISOLATED").as_deref() == Ok("1")
+}
 pub fn state() -> Arc<Mutex<Store>> {
     STATE
         .lock()
@@ -47,8 +51,8 @@ pub fn start(
     assert_eq!(config.burnchain.chain, "mockstack");
     // Mainnet-formatted principals are needed to spend SP deposits on L2.
     // Replay isolation still comes from the distinct subnet chain ID.
-    assert!(config.node.rpc_bind.starts_with("127.0.0.1:"));
-    assert!(config.node.p2p_bind.starts_with("127.0.0.1:"));
+    assert!(isolated_container() || config.node.rpc_bind.starts_with("127.0.0.1:"));
+    assert!(isolated_container() || config.node.p2p_bind.starts_with("127.0.0.1:"));
     assert!(!config.node.mine_microblocks);
     std::fs::create_dir_all(&config.node.working_dir).unwrap();
     let fake_mainnet = std::env::var("JUICE_SEQUENCER_PROFILE").as_deref() == Ok("fake-mainnet");

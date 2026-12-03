@@ -32,6 +32,22 @@ struct Outbox {
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or(default.into())
 }
+// The bridge resolves get-stacks-block-info? id-header-hash at this height.
+// Never confuse Stacks height with burn height, nor sign against a current/future
+// RPC tip (including when the RPC is lagging behind the observer).
+fn require_past_stacks_target(height: u64, info: &serde_json::Value) -> Result<()> {
+    let tip = info
+        .get("stacks_tip_height")
+        .and_then(|v| v.as_u64())
+        .ok_or("L1 RPC omitted stacks_tip_height; refusing to sign")?;
+    if height >= tip {
+        return Err(
+            "L1 commit target must precede the RPC Stacks tip; waiting for catch-up".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Walk canonical L2 headers, including after a crash before an event callback.
 /// No proposed/unvalidated root is ever signed merely because it was staged.
 fn canonical(client: &reqwest::blocking::Client, l2: &str, c: &Commit) -> Result<bool> {
@@ -98,6 +114,9 @@ fn tick(
                 None => return Ok(()),
             };
             let h = s.released()?;
+            // Stored from observer NewBlock.index_block_hash at NewBlock.block_height:
+            // Nakamoto id-header-hash and STACKS height, never Bitcoin/burn height
+            // or the bare header hash. Both values come from the same released row.
             // Do not target an unconfirmed L1 fork or the startup checkpoint.
             let hash: Option<String> =
                 s.db.query_row("SELECT hash FROM l1 WHERE height=?1", [h], |r| r.get(0))
@@ -119,6 +138,7 @@ fn tick(
         if info.get("network_id").and_then(|v| v.as_u64()) != Some(expected) {
             return Err("L1 RPC network does not match configured signing network".into());
         }
+        require_past_stacks_target(target_height, &info)?;
         let address = l1_addr_from_signer(mainnet, signer);
         let account: serde_json::Value = client
             .get(format!("{}/v2/accounts/{}?proof=0", l1, address))
@@ -210,7 +230,10 @@ pub fn spawn(config: Config, running: Arc<AtomicBool>) {
         return;
     }
     let l1 = std::env::var("JUICE_L1_RPC").expect("Explicit L1 RPC required");
-    let l2 = format!("http://{}", config.node.rpc_bind);
+    let l2 = format!(
+        "http://127.0.0.1:{}",
+        config.node.rpc_bind.rsplit(':').next().unwrap()
+    );
     let mainnet = match env("JUICE_L1_NETWORK", "testnet").as_str() {
         "mainnet" => true,
         "testnet" => false,
@@ -224,6 +247,44 @@ pub fn spawn(config: Config, running: Arc<AtomicBool>) {
         .timeout(Duration::from_secs(15))
         .build()
         .unwrap();
+    // A source pin binds broadcasts to the reviewed bridge deployment.
+    // This preflight uses ONLY the explicitly configured L1 RPC, never a fallback.
+    if matches!(
+        env("JUICE_SEQUENCER_PROFILE", "").as_str(),
+        "fake-mainnet" | "fake-testnet"
+    ) {
+        let expected = std::env::var("JUICE_BRIDGE_SOURCE_SHA256")
+            .expect("Run requires reviewed bridge source SHA-256");
+        let principal = config.burnchain.contract_identifier.to_string();
+        let (address, name) = principal.split_once('.').unwrap();
+        let source: serde_json::Value = client
+            .get(format!(
+                "{}/v2/contracts/source/{}/{}?proof=0",
+                l1, address, name
+            ))
+            .send()
+            .expect("Bridge preflight RPC")
+            .error_for_status()
+            .expect("Bridge must already be deployed")
+            .json()
+            .expect("Bridge source response");
+        let source = source
+            .get("source")
+            .and_then(|v| v.as_str())
+            .expect("Bridge source missing");
+        assert_eq!(
+            stacks::util::hash::Sha256Sum::from_data(source.as_bytes()).to_string(),
+            expected,
+            "Bridge source pin mismatch; no signing"
+        );
+    }
+    let poll_ms: u64 = env("JUICE_L1_POLL_MS", "5000")
+        .parse()
+        .expect("Invalid committer poll interval");
+    assert!(
+        (100..=60000).contains(&poll_ms),
+        "Committer poll interval must be 100..60000 ms"
+    );
     std::thread::Builder::new()
         .name("juice-l1-committer".into())
         .spawn(move || {
@@ -231,7 +292,7 @@ pub fn spawn(config: Config, running: Arc<AtomicBool>) {
                 if let Err(e) = tick(&state(), &config, &client, &l1, &l2, &mut signer, mainnet) {
                     warn!("L1 commit pending: {}", e);
                 }
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(poll_ms));
             }
         })
         .unwrap();
@@ -249,6 +310,23 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::Mutex;
     #[test]
+    fn current_future_or_lagging_rpc_targets_are_not_signed() {
+        let info = serde_json::json!({"stacks_tip_height": 100, "burn_block_height": 999});
+        assert!(require_past_stacks_target(99, &info).is_ok());
+        assert!(require_past_stacks_target(100, &info).is_err());
+        assert!(require_past_stacks_target(101, &info).is_err());
+    }
+    #[test]
+    fn burn_height_or_missing_height_cannot_substitute_for_stacks_height() {
+        assert!(
+            require_past_stacks_target(1, &serde_json::json!({"burn_block_height": 999})).is_err()
+        );
+        assert!(
+            require_past_stacks_target(1, &serde_json::json!({"stacks_tip_height": "100"}))
+                .is_err()
+        );
+    }
+    #[test]
     fn lost_broadcast_ack_reuses_identical_signed_bytes_and_hiro_abi() {
         let mut header = StacksBlockHeader::genesis_block_header();
         header.total_work.work = 1;
@@ -263,21 +341,29 @@ mod tests {
             l2_mainnet: true,
             l2_chain_id: 0x55005500,
             confirmations: 0,
-            start_height: 0,
-            start_hash: "00".repeat(32),
+            start_height: 99,
+            start_hash: "09".repeat(32),
         };
         let mut s = Store::open(&p, policy.clone()).unwrap();
-        let b = NewBlock {
-            block_height: 1,
-            block_time: Some(1),
-            burn_block_time: 1,
-            index_block_hash: StacksBlockId([1; 32]),
-            parent_index_block_hash: StacksBlockId([0; 32]),
-            events: vec![],
-        };
+        // Distinct Stacks/L2/burn heights and block/index hashes expose the
+        // common Nakamoto mistakes when decoding the actual signed transaction.
+        let b: NewBlock = serde_json::from_value(serde_json::json!({
+            "block_height":100, "block_time":1000, "burn_block_time":900,
+            "burn_block_height":500, "block_hash":"0x02".to_owned()+&"02".repeat(31),
+            "index_block_hash":"0x".to_owned()+&"01".repeat(32),
+            "parent_index_block_hash":"0x".to_owned()+&"09".repeat(32), "events":[]
+        }))
+        .unwrap();
         s.ingest(b.clone()).unwrap();
         s.stage(&commit).unwrap();
-        s.save_slot(b, Some(&commit)).unwrap();
+        s.save_slot(
+            NewBlock {
+                block_height: 1,
+                ..b
+            },
+            Some(&commit),
+        )
+        .unwrap();
         let shared = Arc::new(Mutex::new(s));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -323,7 +409,11 @@ mod tests {
                 let (status, body) = if request.contains("/v2/headers/") {
                     ("200 OK", headers.clone())
                 } else if request.contains("/v2/info") {
-                    ("200 OK", "{\"network_id\":1}".into())
+                    (
+                        "200 OK",
+                        "{\"network_id\":1,\"stacks_tip_height\":101,\"burn_block_height\":500}"
+                            .into(),
+                    )
                 } else if request.contains("/v2/accounts/") {
                     ("200 OK", "{\"nonce\":7}".into())
                 } else if request.contains("/v2/fees/") {
@@ -362,11 +452,28 @@ mod tests {
         let tx = StacksTransaction::consensus_deserialize(&mut &sent[0][..]).unwrap();
         assert_eq!(tx.version, TransactionVersion::Mainnet);
         assert_eq!(tx.chain_id, 1);
+        assert_eq!(
+            tx.origin_address().to_string(),
+            l1_addr_from_signer(true, &mut signer).to_string()
+        );
+        assert!(tx.verify_origin().is_ok());
         if let TransactionPayload::ContractCall(call) = tx.payload {
             assert_eq!(call.function_name.as_str(), "commit-block");
             assert_eq!(call.function_args.len(), 5);
             assert_eq!(call.function_args[1], stacks::vm::Value::UInt(1));
-            assert_eq!(call.function_args[3], stacks::vm::Value::UInt(1));
+            assert_eq!(
+                call.function_args[0],
+                stacks::vm::Value::buff_from(hex_bytes(&commit.hash).unwrap()).unwrap()
+            );
+            assert_eq!(
+                call.function_args[2],
+                stacks::vm::Value::buff_from(vec![1; 32]).unwrap()
+            );
+            assert_eq!(call.function_args[3], stacks::vm::Value::UInt(100));
+            assert_eq!(
+                call.function_args[4],
+                stacks::vm::Value::buff_from(hex_bytes(&commit.root).unwrap()).unwrap()
+            );
         } else {
             panic!("wrong payload");
         }

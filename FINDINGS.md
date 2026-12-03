@@ -491,3 +491,111 @@ for the local transaction IDs; none can be looked up on mainnet.
 4. Define a reviewed higher-throughput settlement design and external follower
    consensus before describing 500 ms anchors as decentralized or L1-final.
    Synthetic burn/tenure/PoX context differences from the earlier VM section remain.
+
+### Follow-up: exact Nakamoto commit target
+
+The confirmed target already came from one observer row: `block_height` plus
+`index_block_hash` (Nakamoto `id-header-hash`). A new pre-signing guard additionally
+requires that height to be **strictly less than the configured L1 RPC's
+`stacks_tip_height`**. Missing/malformed heights and an RPC lagging behind the
+observer stop signing; Bitcoin `burn_block_height` is never substituted.
+
+The signed-transaction regression now separates L2 height 1, L1 Stacks height
+100, Bitcoin height 500 and RPC Stacks tip 101, with distinct raw block and index
+hashes. It checks all five arguments, the origin signature/configured signer,
+and identical signed bytes on retry. Past heights pass; current/future heights
+and missing Stacks heights fail before signing. The existing single-transaction
+outbox waits for a confirmed bridge receipt before another commit, preserving
+one-commit-per-Stacks-block behavior under the documented exclusive-miner rule.
+L1 remains authoritative for errors 12 (height), 11 (hash), 1 (duplicate commit)
+and 2 (miner); there is no unsafe retry with guessed arguments or a changed nonce.
+The contract ABI and contract source remain unchanged. Only local tests were run.
+
+### Follow-up: container/L1 integration and gateway observer
+
+Merged **47c2f9cf7** in merge **a5dfab13a**; revoked roots remain permanently
+revoked. Its reported stxer 124/124 is provenance, not a new public-chain run.
+Per the user's updated scope, the canonical bridge and its node-facing ABI stay
+unchanged: **no fake-only enforcement**, no generated restricted artifact and no
+synthetic L2 gas allocations. Future operator testing uses dust/small real amounts;
+this work used only local regtest assets, never mainnet.
+
+- Built stacks-core **4.1.0 / 982320e04d** L1 + signer from source on Ivy Bridge,
+  without `target-cpu=native`. Ubuntu 24.04 supplies required glibc 2.39; the Juice
+  runtime image still ships **python3** for the entrypoint and observer proxy.
+  Build context is an allowlist of runtime files/binary, never keys/artifacts.
+- Juice box configuration: sequencer **8 GiB RAM+swap / 2 CPUs**, persistent data,
+  read-only root, mounted secrets; RPC 30443/P2P 30444/authenticated observer 50303 on
+  host loopback. Proxy uses the same image, host networking and
+  **172.18.0.1:50302**, reachable from stacks-node on `stx-juice_stacks`.
+  `--listen-addr` defaults to 127.0.0.1. `--allow-source` restricts this trusted
+  unauthenticated hop to the L1 container's IP; other sources receive 403. Direct
+  observer requests require the bearer token (401 otherwise). Root/Docker and
+  the allowed L1 container remain trusted. No host firewall changes were made.
+- The proxy preserves error status and returns JSON with length/type headers;
+  it never ACKs before durable sequencer acceptance. The native L1 dispatcher
+  persists retries. Current stacks-core emits genesis on restart: events strictly
+  below the trusted initial checkpoint cannot credit funds and are ignored;
+  a changed checkpoint or released block still halts. A regression covers both.
+- A real SIGKILL test with a full settlement backlog exposed a miner restart race:
+  an already-saved candidate was rebuilt while waiting for its virtual sortition,
+  triggering the anti-equivocation check. The miner now checks the durable next
+  height first and waits for the exact recovered candidate. No saved proposal,
+  deposit or signed outbox is deleted to make recovery pass.
+- The exact past Stacks height + Nakamoto index-hash guard remains in place;
+  the configured RPC must be ahead before signing. Broadcast startup pins the
+  deployed bridge source SHA-256 using only the explicit L1 RPC. The committer's
+  poll interval is configurable (100–60,000ms, default 5s; local fixture 500ms),
+  while one-outbox serialization and confirmation depth remain unchanged.
+- `recovery.py` supplies read-only cursor/outbox status, stopped-node full snapshots
+  under the process lock, hash verification and restore to a fresh directory.
+  Live-node snapshots, symlinks, overwrites and tampered backups are refused.
+  `ops/juice-box/RECOVERY.md` covers gaps, stuck/aborted transactions and deep forks.
+
+The local harness uses a completely internal Docker network and explicit loopback
+RPC gateways; no public endpoints. Current L1 bootstrap needed a nonempty miner
+wallet name, removal of obsolete `rpc_ssl`, separate epoch 3/4 reward cycles and
+upstream-style sBTC stubs/config overrides for PoX5 boot. It stays in the first
+epoch 4 reward cycle, not a complete PoX5 bond lifecycle. After L1 restart, two
+fresh Bitcoin blocks refresh its miner's VRF tenure. The fixture uses **one**
+Stacks descendant for speed; fake-mainnet profile retains minimum 6/default 12.
+Six actual burn blocks are used for the withdrawal challenge.
+
+For FT withdrawal proofs, **the same token principal is used on both layers**:
+Hiro's L2 leaf hashes its local token ID, while L1 hashes the L1 token ID. The
+unchanged contract permits different registration IDs, but arbitrary different
+IDs need separately reviewed proof/mapping support; do not assume that path works.
+L2 gas is credited only from the real local L1 STX deposit in the final rehearsal.
+
+#### Public wallet RPC gateway
+
+`rpc-gateway.py` / Compose profile `public-rpc` adds a separate secret-free service
+on 30445, behind the operator's HTTPS proxy. It permits GET info/accounts/withdrawal
+proofs and POST signed transactions/read-only contract calls only. Observer,
+admin, other RPC paths, wrong methods and traversal/alternate-target tricks never
+reach the upstream. The raw signed transaction bytes are preserved. CORS permits
+the extension without cookies; authorization/cookie/forwarded headers are dropped.
+Per-TCP-peer token buckets and process-wide quotas, 16 concurrent connections,
+bounded peer tracking, body/response caps and timeouts bound resource consumption.
+Forwarded IP headers cannot spoof quotas; an edge proxy must also rate-limit its
+clients because the gateway intentionally sees that proxy as one shared peer.
+No public endpoint/DNS/TLS was deployed and no extension code was changed.
+
+#### Local checks
+
+- Release build with `juice-local-sequencer`: pass; portable binary/image built.
+- Node tests: **43 passed, 0 failed**, 6 existing ignored, 12 external-L1 cases excluded.
+- Clarity6/withdrawal-coordinate parity: **9 passed, 0 failed**.
+- Unmodified bridge Vitest suite: **11 passed, 0 failed**.
+- Packaging/proxy/recovery tests: **6 passed, 0 failed**.
+- Public RPC gateway HTTP tests: **9 passed, 0 failed**.
+- Total: **78 automated tests passed**; Rust formatting, Python/JS parsing,
+  Compose gateway-profile validation and `git diff --check` pass.
+- Actual gateway-source isolation: untrusted container 403; missing/wrong direct
+  observer token 401; allowed L1 callback 200; actual sequencer limits 8 GiB/2 CPUs.
+- Actual SIGKILL with **200** unsettled roots and a pending signed transaction:
+  full snapshot of 249 files restored identically; the cursor advanced 231→233,
+  the exact pending commit resumed and the L2 FT balance remained **900**.
+- Final canonical-bridge loop uses an L1 STX deposit for L2 fees. L2 submissions,
+  account/read-only queries and withdrawal-proof fetches ran through the new
+  public gateway, including a 1,000-token deposit and 100-token L2 withdrawal.

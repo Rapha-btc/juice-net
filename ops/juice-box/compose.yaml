@@ -1,9 +1,11 @@
 services:
   sequencer:
-    build:
-      context: ../..
-      dockerfile: ops/juice-box/Dockerfile
-    network_mode: host
+    image: juice-net-sequencer:local
+    networks: [observer, rpc]
+    ports:
+      - "127.0.0.1:30443:30443"
+      - "127.0.0.1:30444:30444"
+      - "127.0.0.1:50303:50303"
     mem_limit: 8g
     memswap_limit: 8g
     cpus: 2.0
@@ -21,16 +23,18 @@ services:
     environment:
       JUICE_DATA_DIR: /data
       JUICE_LOCAL_SEQUENCER: '1'
-      JUICE_SEQUENCER_PROFILE: fake-mainnet
+      JUICE_CONTAINER_ISOLATED: '1'
+      JUICE_SEQUENCER_PROFILE: ${JUICE_SEQUENCER_PROFILE:-fake-mainnet}
       JUICE_SLOT_MS: '500'
       JUICE_MAX_UNCOMMITTED: '200'
-      JUICE_L1_CONFIRMATIONS: '12'
-      JUICE_L1_NETWORK: mainnet
+      JUICE_L1_CONFIRMATIONS: ${JUICE_L1_CONFIRMATIONS:-12}
+      JUICE_L1_NETWORK: ${JUICE_L1_NETWORK:-mainnet}
       JUICE_L1_RPC: ${JUICE_L1_RPC:?set the local mainnet node RPC URL}
       JUICE_BRIDGE: ${JUICE_BRIDGE:?set the deployed juice-net-subnet principal}
       JUICE_L1_START_HEIGHT: ${JUICE_L1_START_HEIGHT:?set the checkpoint before bridge activation}
       JUICE_L1_START_HASH: ${JUICE_L1_START_HASH:?set that Stacks index-block hash}
       JUICE_OBSERVER_TOKEN_FILE: /run/secrets/observer-token
+      JUICE_BRIDGE_SOURCE_SHA256: ${JUICE_BRIDGE_SOURCE_SHA256:?review the deployed bridge source}
       JUICE_L1_KEY_FILE: /run/secrets/l1-miner-key
       JUICE_NODE_KEY_FILE: /run/secrets/l2-miner-key
       JUICE_NODE_SEED_FILE: /run/secrets/l2-peer-seed
@@ -38,3 +42,39 @@ services:
       JUICE_L1_BROADCAST: ${JUICE_L1_BROADCAST:-0}
       JUICE_L1_FEE_FLOOR: '10000'
       JUICE_L1_FEE_CAP: '100000'
+
+  observer-proxy:
+    image: juice-net-sequencer:local
+    # The host owns the Docker gateway; stacks-node runs on stx-juice_stacks.
+    network_mode: host
+    entrypoint: [python3, /usr/local/bin/juice-observer-proxy]
+    command: [--token-file, /run/secrets/observer-token, --listen-addr, "${JUICE_OBSERVER_LISTEN_ADDR:-172.18.0.1}", --listen-port, "50302", --target-host, "127.0.0.1", --target-port, "50303", --allow-source, "${JUICE_L1_OBSERVER_SOURCE:?set the stacks-node container IP on stx-juice_stacks}"]
+    volumes:
+      - ${JUICE_SECRETS_DIR:?set a secrets directory}:/run/secrets:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.25
+    restart: unless-stopped
+  public-rpc:
+    profiles: [public-rpc]
+    image: juice-net-sequencer:local
+    networks: [rpc]
+    ports:
+      - "${JUICE_PUBLIC_RPC_BIND:-127.0.0.1}:30445:30445"
+    entrypoint: [python3, /usr/local/bin/juice-rpc-gateway]
+    command: [--listen-addr, "0.0.0.0", --target-host, sequencer, --target-port, "30443", --read-per-minute, "${JUICE_RPC_READ_PER_MINUTE:-120}", --submit-per-minute, "${JUICE_RPC_SUBMIT_PER_MINUTE:-12}"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    restart: unless-stopped
+networks:
+  rpc:
+    driver: bridge
+  observer:
+    external: true
+    name: ${JUICE_OBSERVER_NETWORK:?set the isolated bridge network shared with L1}

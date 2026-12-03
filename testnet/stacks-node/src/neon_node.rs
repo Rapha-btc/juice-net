@@ -1722,6 +1722,21 @@ impl StacksNode {
             }
         };
 
+        if crate::local_sequencer::enabled() {
+            // Recovery loaded this exact candidate into last_mined_blocks. A full
+            // settlement backlog may delay its virtual sortition; wait for that
+            // slot instead of mining a different block at the same durable height.
+            let next_height = stacks_parent_header.anchored_header.total_work.work + 1;
+            if crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .has_proposal_at(next_height)
+                .expect("Read durable proposal")
+            {
+                return None;
+            }
+        }
+
         debug!(
             "Relayer will try to mine off of {}/{}",
             &parent_consensus_hash, &stacks_parent_header.burn_header_hash

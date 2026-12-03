@@ -78,5 +78,62 @@ class Packaging(unittest.TestCase):
                 proc.terminate(); proc.wait(timeout=5)
                 target.shutdown(); target.server_close()
 
+    def test_explicit_listen_address_and_source_filter(self):
+        import socket
+        probe=socket.socket();probe.bind(('127.0.0.2',0));port=probe.getsockname()[1];probe.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            token=Path(tmp)/'token';token.write_text(secrets.token_urlsafe(32))
+            proc=subprocess.Popen(['python3',str(OPS/'observer-proxy.py'),'--token-file',str(token),
+                '--listen-addr','127.0.0.2','--listen-port',str(port),'--allow-source','127.0.0.2'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                for _ in range(50):
+                    try:opener.open(urllib.request.Request(f'http://127.0.0.2:{port}/new_block',data=b'{}'),timeout=1)
+                    except urllib.error.HTTPError as e:
+                        self.assertEqual(e.code,403);break
+                    except urllib.error.URLError:time.sleep(.05)
+                else:self.fail('Custom bind did not start')
+                with socket.socket() as other:
+                    other.settimeout(.2)
+                    self.assertNotEqual(other.connect_ex(('127.0.0.1',port)),0)
+            finally:proc.terminate();proc.wait(timeout=5)
+
+    def test_backup_restore_and_tamper_detection(self):
+        import runpy
+        recovery=runpy.run_path(str(OPS/'recovery.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'data'; source.mkdir()
+            (source/'juice-sequencer.lock').touch()
+            (source/'journal').write_text('durable-state')
+            backup=Path(tmp)/'backup'; restored=Path(tmp)/'restored'
+            recovery['snapshot'](source,backup)
+            recovery['restore'](backup,restored)
+            self.assertEqual((restored/'journal').read_text(),'durable-state')
+            with self.assertRaises(ValueError): recovery['restore'](backup,restored)
+            (backup/'data/journal').write_text('tampered')
+            with self.assertRaises(ValueError): recovery['restore'](backup,Path(tmp)/'new')
+
+    def test_restore_rejects_internal_symlinks(self):
+        import runpy
+        recovery=runpy.run_path(str(OPS/'recovery.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'data';source.mkdir()
+            (source/'juice-sequencer.lock').touch()
+            (source/'state').write_text('same')
+            backup=Path(tmp)/'backup'
+            recovery['snapshot'](source,backup)
+            (backup/'data/state').unlink()
+            (backup/'data/state').symlink_to('juice-sequencer.lock')
+            with self.assertRaises(ValueError):recovery['restore'](backup,Path(tmp)/'restore')
+
+    def test_backup_refuses_a_running_node_lock(self):
+        import fcntl, runpy
+        recovery=runpy.run_path(str(OPS/'recovery.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'data';source.mkdir()
+            with (source/'juice-sequencer.lock').open('w') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):recovery['snapshot'](source,Path(tmp)/'backup')
+
 
 if __name__ == '__main__': unittest.main(verbosity=2)

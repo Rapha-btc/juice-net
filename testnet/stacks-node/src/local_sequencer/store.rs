@@ -111,6 +111,14 @@ impl Store {
         let hash = block.index_block_hash.to_string();
         let parent = block.parent_index_block_hash.to_string();
         let height = block.block_height;
+        // Current stacks-core re-emits its genesis event on every startup. Events
+        // before the explicitly trusted checkpoint cannot credit this chain.
+        // The checkpoint itself and every successor still require matching hashes.
+        if height < self.policy.start_height
+            || (height == self.policy.start_height && hash == self.policy.start_hash)
+        {
+            return Ok(());
+        }
         let body = serde_json::to_string(&block)?;
         let existing: Option<(String, String)> = self
             .db
@@ -230,6 +238,13 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+    pub fn has_proposal_at(&self, height: u64) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proposals WHERE height=?1)",
+            [height],
+            |r| r.get(0),
+        )?)
     }
     pub fn stage(&mut self, c: &Commit) -> Result<()> {
         self.healthy()?;
@@ -412,6 +427,28 @@ mod tests {
             .unwrap()
     }
     #[test]
+    fn checkpoint_replay_is_acknowledged_without_historical_credit() {
+        let mut s = Store::open(&path(), policy()).unwrap();
+        s.ingest(block(0, 0, 0, vec![event(1)])).unwrap();
+        assert_eq!(count(&s), 0);
+        assert_eq!(s.tip().unwrap().0, 0);
+        assert!(s.healthy().is_ok());
+    }
+    #[test]
+    fn native_l1_restart_genesis_is_ignored_but_checkpoint_fork_halts() {
+        let mut p = policy();
+        p.start_height = 10;
+        p.start_hash = "0a".repeat(32);
+        let mut s = Store::open(&path(), p).unwrap();
+        s.ingest(block(0, 99, 255, vec![event(1)])).unwrap();
+        s.ingest(block(9, 9, 8, vec![event(2)])).unwrap();
+        s.ingest(block(11, 11, 10, vec![])).unwrap();
+        assert_eq!(count(&s), 0);
+        assert_eq!(s.tip().unwrap().0, 11);
+        assert!(s.ingest(block(10, 99, 9, vec![])).is_err());
+        assert!(s.healthy().is_err());
+    }
+    #[test]
     fn waits_for_descendants_not_same_burn_height() {
         let mut s = Store::open(&path(), policy()).unwrap();
         s.ingest(block(1, 1, 0, vec![event(1)])).unwrap();
@@ -534,6 +571,22 @@ mod tests {
                 .len(),
             0
         );
+    }
+    #[test]
+    fn recovered_pending_anchor_blocks_remining_even_under_backpressure() {
+        let p = path();
+        let commit = Commit {
+            height: 217,
+            hash: "01".repeat(32),
+            root: "02".repeat(32),
+        };
+        let mut s = Store::open(&p, policy()).unwrap();
+        s.stage(&commit).unwrap();
+        drop(s);
+        let s = Store::open(&p, policy()).unwrap();
+        assert!(s.has_proposal_at(217).unwrap());
+        assert!(!s.has_proposal_at(218).unwrap());
+        assert_eq!(s.staged().unwrap(), Some(commit));
     }
     #[test]
     fn staged_proposal_survives_restart_and_cannot_equivocate() {

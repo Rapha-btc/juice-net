@@ -128,14 +128,19 @@ async fn serve(
         );
         token
     });
+    assert!(
+        !crate::local_sequencer::isolated_container() || token.is_some(),
+        "Container observer requires authentication"
+    );
     let all = routes(channel, token);
 
     info!("Binding warp server.");
-    let bind_ip = if crate::local_sequencer::enabled() {
-        [127, 0, 0, 1]
-    } else {
-        [0, 0, 0, 0]
-    };
+    let bind_ip =
+        if crate::local_sequencer::enabled() && !crate::local_sequencer::isolated_container() {
+            [127, 0, 0, 1]
+        } else {
+            [0, 0, 0, 0]
+        };
     let (_addr, server) =
         warp::serve(all).bind_with_graceful_shutdown((bind_ip, observer_port), async {
             signal_receiver.await.ok();
