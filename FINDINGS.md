@@ -599,3 +599,12 @@ No public endpoint/DNS/TLS was deployed and no extension code was changed.
 - Final canonical-bridge loop uses an L1 STX deposit for L2 fees. L2 submissions,
   account/read-only queries and withdrawal-proof fetches ran through the new
   public gateway, including a 1,000-token deposit and 100-token L2 withdrawal.
+
+The operator supplied the live bridge coordinates: deployment
+`SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-subnet` at Stacks
+**9,645,105**, miner `SP14DAV3ECWXAK5HXXY1XMF315EJTQE58CPQGAY12`.
+These are documented, not independently queried. Replay must include deployment
+onward, using the verified index hash at **9,645,104** as the initial checkpoint;
+no hash is guessed and no public-chain request was made. Local test deployments
+substitute only the SIP trait principals with local copies; bridge logic/ABI stays
+unchanged in the repository and in the final rehearsal.

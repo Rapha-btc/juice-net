@@ -90,9 +90,10 @@ async function main(){
   },1800000);
   const args=[t.contractPrincipalCV(admin,token),t.uintCV(100),t.standardPrincipalCV(admin),t.uintCV(0),t.uintCV(height),t.noneCV(),t.noneCV(),cvs.withdrawal_root,cvs.withdrawal_leaf_hash,cvs.sibling_hashes];
   const early=await call(L1,admin,bridge,'withdraw-ft-asset',args,true);assert.equal(early.result,'(err 102)');
+  // Read before releasing the driver, avoiding a one-block race at the fixture cap.
+  const burn=(await get(L1,'/v2/info')).burn_block_height;
   fs.writeFileSync(out+'/release-challenge','1');
   // Let six actual Bitcoin burn blocks pass after registration.
-  const burn=(await get(L1,'/v2/info')).burn_block_height;
   await wait('burn-block challenge',async()=> (await get(L1,'/v2/info')).burn_block_height>=burn+6);
   await call(L1,admin,bridge,'withdraw-ft-asset',args);
   assert.equal(t.cvToString(await read(L1,token,'get-balance',[t.standardPrincipalCV(admin)])),'(ok u100)');

@@ -6,6 +6,22 @@ There is no fake-only restriction or synthetic L2 gas allocation. The operator
 plans dust/small real-asset testing; no public-chain operations were run here.
 Fund L2 transaction fees through an ordinary L1 STX deposit.
 
+## Live bridge coordinates (provided by the operator)
+
+- Bridge: `SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-subnet`
+- Deployment Stacks height: **9,645,105**
+- Authorized miner: `SP14DAV3ECWXAK5HXXY1XMF315EJTQE58CPQGAY12`
+
+Set `JUICE_BRIDGE` to that principal and mount only its authorized miner key as
+`l1-miner-key`; never commit the key. A complete replay from deployment starts
+with `JUICE_L1_START_HEIGHT=9645104` and **that block's verified Nakamoto index-block
+hash** as `JUICE_L1_START_HASH`. The height alone is insufficient: obtain the hash
+and every subsequent event from the local L1/archive. Do not substitute a Bitcoin
+height, bare header hash or today's tip, which could skip existing deposits.
+These coordinates were supplied by the operator; this change made no mainnet
+RPC calls and has not independently verified the deployed source/miner. The
+runtime source-hash preflight still requires the reviewed actual source pin.
+
 ## Build and container
 
 ```sh
