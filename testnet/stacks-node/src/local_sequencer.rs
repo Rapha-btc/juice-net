@@ -153,7 +153,24 @@ pub fn start(
                     max,
                 );
                 if healthy && !capped && MockController::has_staged_commit() {
-                    slots.next_block(None);
+                    // Skip empty blocks: produce only when the staged block has
+                    // txs, a deposit waits to be credited, a tx was admitted
+                    // since the last slot (the staged block may predate it), or
+                    // the empty-block heartbeat is due.
+                    let st = state.lock().unwrap();
+                    let produce = should_produce_slot(SlotInputs {
+                        staged_has_txs: st.staged_has_txs().unwrap_or(true),
+                        pending_deposits: st.pending_deposits().unwrap_or(1),
+                        last_admit_ms: stacks::core::mempool::LAST_MEMPOOL_ADMIT_MS
+                            .load(Ordering::SeqCst),
+                        last_slot_ms: st.last_slot_ms().unwrap_or(0),
+                        now_ms: store::now_ms(),
+                        heartbeat_ms: empty_block_heartbeat_ms(),
+                    });
+                    drop(st);
+                    if produce {
+                        slots.next_block(None);
+                    }
                 }
                 deadline += period;
                 if deadline < Instant::now() {
@@ -166,6 +183,41 @@ pub fn start(
     Arc::new(DepositChannel {
         state: self::state(),
     })
+}
+
+/// Facts for the skip-empty-blocks decision.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotInputs {
+    pub staged_has_txs: bool,
+    pub pending_deposits: u64,
+    /// Unix ms of the last mempool admission (0 = none).
+    pub last_admit_ms: u64,
+    /// Unix ms of the last produced slot (0 = never recorded: produce).
+    pub last_slot_ms: u64,
+    pub now_ms: u64,
+    pub heartbeat_ms: u64,
+}
+
+/// Produce the next slot only when there is something to include or the
+/// heartbeat is due. A tx admitted after the last slot produces one slot (its
+/// staged block may predate the tx: the miner then assembles the next block
+/// with it, slotted on the following period).
+pub fn should_produce_slot(i: SlotInputs) -> bool {
+    i.staged_has_txs
+        || i.pending_deposits > 0
+        || i.last_slot_ms == 0
+        || i.last_admit_ms >= i.last_slot_ms
+        || i.now_ms.saturating_sub(i.last_slot_ms) >= i.heartbeat_ms
+}
+
+/// JUICE_EMPTY_BLOCK_SECS (default 60): max time between L2 blocks when idle.
+/// 0 disables skipping (one block per slot, the old behavior).
+pub fn empty_block_heartbeat_ms() -> u64 {
+    std::env::var("JUICE_EMPTY_BLOCK_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .saturating_mul(1000)
 }
 
 /// JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS (legacy name JUICE_MAX_UNCOMMITTED), default 200.
@@ -221,6 +273,32 @@ fn withdrawal_batch_proof(
 
 #[cfg(test)]
 mod brake_tests {
+    #[test]
+    fn skip_empty_blocks_decision() {
+        use super::{should_produce_slot, SlotInputs};
+        let idle = SlotInputs {
+            staged_has_txs: false,
+            pending_deposits: 0,
+            last_admit_ms: 1_000,
+            last_slot_ms: 10_000,
+            now_ms: 20_000,
+            heartbeat_ms: 60_000,
+        };
+        // idle: no block until the heartbeat
+        assert!(!should_produce_slot(idle));
+        assert!(should_produce_slot(SlotInputs { now_ms: 70_000, ..idle }));
+        // a tx admitted after the last slot -> next slot
+        assert!(should_produce_slot(SlotInputs { last_admit_ms: 15_000, ..idle }));
+        // staged block carries txs -> produce
+        assert!(should_produce_slot(SlotInputs { staged_has_txs: true, ..idle }));
+        // a released deposit waits -> produce (credited by the next slot)
+        assert!(should_produce_slot(SlotInputs { pending_deposits: 1, ..idle }));
+        // never recorded (first start / upgrade) -> produce
+        assert!(should_produce_slot(SlotInputs { last_slot_ms: 0, ..idle }));
+        // heartbeat 0 disables skipping
+        assert!(should_produce_slot(SlotInputs { heartbeat_ms: 0, ..idle }));
+    }
+
     #[test]
     fn empty_blocks_never_stall_slots() {
         // 10,000 unposted EMPTY blocks count 0 toward the brake.

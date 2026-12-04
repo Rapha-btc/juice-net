@@ -820,6 +820,38 @@ impl Store {
         )?;
         Ok(())
     }
+    /// Released L1 deposits not yet delivered in a slot (credited by the next one).
+    pub fn pending_deposits(&self) -> Result<u64> {
+        Ok(self
+            .db
+            .query_row("SELECT COUNT(*) FROM deposits WHERE slot IS NULL", [], |r| r.get::<_, i64>(0))?
+            as u64)
+    }
+    /// Does the staged L2 block carry anything besides its coinbase? Unknown
+    /// body (older rows) counts as non-empty, so nothing is ever held back.
+    pub fn staged_has_txs(&self) -> Result<bool> {
+        let c = match self.staged()? {
+            Some(c) => c,
+            None => return Ok(false),
+        };
+        let body: Option<String> = self
+            .db
+            .query_row("SELECT body FROM candidates WHERE hash=?1", [&c.hash], |r| r.get(0))
+            .optional()?;
+        Ok(match body.and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok()) {
+            Some(v) => v
+                .get("anchored_block")
+                .and_then(|a| a.get("txs"))
+                .and_then(|t| t.as_array())
+                .map(|t| t.len() > 1)
+                .unwrap_or(true),
+            None => true,
+        })
+    }
+    /// Unix ms of the last produced slot (0 = never recorded).
+    pub fn last_slot_ms(&self) -> Result<u64> {
+        self.meta_u64("last_slot_ms", 0)
+    }
     pub fn staged(&self) -> Result<Option<Commit>> {
         let body: Option<String> = self
             .db
@@ -880,6 +912,11 @@ impl Store {
         tx.execute(
             "INSERT INTO slots VALUES (?1,?2)",
             params![b.block_height, serde_json::to_string(&b)?],
+        )?;
+        // Skip-empty-blocks: when the last slot was produced (heartbeat timer).
+        tx.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('last_slot_ms',?1)",
+            [now_ms().to_string()],
         )?;
         if let Some(c) = commit {
             let changed = tx.execute(
@@ -985,6 +1022,12 @@ fn batch_event(e: &NewBlockTxEvent, contract: &QualifiedContractIdentifier) -> O
 /// Deposit print from `contract` (any asset), public for the activity view.
 pub(crate) fn is_deposit(e: &NewBlockTxEvent, c: &QualifiedContractIdentifier) -> bool {
     deposit(e, c)
+}
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 fn add_column(db: &Connection, table: &str, col: &str) -> Result<()> {
     match db.execute(&format!("ALTER TABLE {} ADD COLUMN {}", table, col), []) {

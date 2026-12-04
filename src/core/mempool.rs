@@ -66,6 +66,10 @@ use stacks_common::util::hash::to_hex;
 use stacks_common::util::hash::Sha512Trunc256Sum;
 use std::time::Instant;
 
+/// Unix ms of the last transaction admitted to the mempool (0 = none since
+/// start). Read by the Juice net local sequencer to wake up on activity.
+pub static LAST_MEMPOOL_ADMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 use crate::net::MemPoolSyncData;
 
 use crate::util_lib::bloom::{BloomCounter, BloomFilter, BloomNodeHasher};
@@ -1887,6 +1891,16 @@ impl MemPoolDB {
         if let (Some(prior_tx), Some(event_observer)) = (prior_tx, event_observer) {
             event_observer.mempool_txs_dropped(vec![prior_tx.txid], replace_reason);
         };
+
+        // Juice net: an admitted tx wakes the local sequencer's slot loop, which
+        // skips empty blocks (see testnet/stacks-node/src/local_sequencer.rs).
+        LAST_MEMPOOL_ADMIT_MS.store(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+            std::sync::atomic::Ordering::SeqCst,
+        );
 
         Ok(())
     }
