@@ -16,6 +16,18 @@ pub struct Policy {
     pub start_height: u64,
     pub start_hash: String,
 }
+/// A batch the committer posted (or is posting): range, tip, batch root and the
+/// bottom row (heights + block roots that have withdrawals), so a confirmed
+/// batch can serve withdrawal proofs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Batch {
+    pub id: u64,
+    pub l2_from: u64,
+    pub l2_to: u64,
+    pub tip: String,
+    pub root: String,
+    pub bottom: Vec<(u64, String)>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Commit {
     pub height: u64,
@@ -48,7 +60,8 @@ impl Store {
           CREATE TABLE IF NOT EXISTS slots(height INTEGER PRIMARY KEY, body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS proposals(height INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, body TEXT NOT NULL, slot INTEGER, confirmed INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS candidates(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);")?;
+          CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, l2_from INTEGER NOT NULL, l2_to INTEGER NOT NULL, tip TEXT NOT NULL, root TEXT NOT NULL, bottom TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, l1_id INTEGER);")?;
         let encoded = serde_json::to_string(&policy)?;
         let old: Option<String> = db
             .query_row("SELECT v FROM meta WHERE k='policy'", [], |r| r.get(0))
@@ -105,6 +118,152 @@ impl Store {
                 r.get::<_, String>(0)
             })?
             .parse()?)
+    }
+    pub fn meta_u64(&self, k: &str, default: u64) -> Result<u64> {
+        let v: Option<String> = self
+            .db
+            .query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get(0))
+            .optional()?;
+        Ok(match v {
+            Some(v) => v.parse()?,
+            None => default,
+        })
+    }
+    pub fn set_meta(&self, k: &str, v: u64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO meta VALUES (?1,?2)",
+            params![k, v.to_string()],
+        )?;
+        Ok(())
+    }
+    /// Highest L2 height covered by a confirmed batch (0 = none).
+    pub fn settled_to(&self) -> Result<u64> {
+        self.meta_u64("settled_to", 0)
+    }
+    /// Highest L2 height whose proposal is in a durable slot (accepted on L2).
+    pub fn slotted_tip(&self) -> Result<u64> {
+        Ok(self.db.query_row(
+            "SELECT COALESCE(MAX(height),0) FROM proposals WHERE slot IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn proposal_at(&self, height: u64) -> Result<Option<Commit>> {
+        let b: Option<String> = self
+            .db
+            .query_row(
+                "SELECT body FROM proposals WHERE height=?1",
+                [height],
+                |r| r.get(0),
+            )
+            .optional()?;
+        b.map(|b| serde_json::from_str(&b).map_err(Into::into))
+            .transpose()
+    }
+    /// Does [from, to] contain an accepted L2 block with withdrawals?
+    pub fn has_withdrawals(&self, from: u64, to: u64) -> Result<bool> {
+        let mut q = self.db.prepare(
+            "SELECT body FROM proposals WHERE slot IS NOT NULL AND height BETWEEN ?1 AND ?2",
+        )?;
+        let rows = q
+            .query_map(params![from, to], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for b in rows {
+            let c: Commit = serde_json::from_str(&b)?;
+            if !super::batch::is_empty_root_hex(&c.root) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// Accepted L2 blocks WITH withdrawals not yet in a confirmed batch. The
+    /// slot brake counts only these: empty blocks never stall L2.
+    pub fn unsettled_withdrawal_blocks(&self) -> Result<u64> {
+        let mut q = self
+            .db
+            .prepare("SELECT body FROM proposals WHERE slot IS NOT NULL AND confirmed=0")?;
+        let rows = q
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut n = 0;
+        for b in rows {
+            let c: Commit = serde_json::from_str(&b)?;
+            if !super::batch::is_empty_root_hex(&c.root) {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+    /// Record a batch about to be signed (unconfirmed). Returns its local id.
+    pub fn insert_batch(tx: &rusqlite::Transaction, b: &Batch) -> Result<u64> {
+        tx.execute(
+            "INSERT INTO batches(l2_from,l2_to,tip,root,bottom) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                b.l2_from,
+                b.l2_to,
+                b.tip,
+                b.root,
+                serde_json::to_string(&b.bottom)?
+            ],
+        )?;
+        Ok(tx.last_insert_rowid() as u64)
+    }
+    pub fn batch_confirmed(&self, id: u64) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT confirmed FROM batches WHERE id=?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .map(|c| c == 1)
+            .unwrap_or(false))
+    }
+    /// Proof from a block root up to its confirmed batch root, for the RPC.
+    pub fn batch_proof(
+        &self,
+        height: u64,
+        block_root: &str,
+    ) -> Result<Option<(Batch, Option<u64>, Vec<(String, bool)>)>> {
+        let row: Option<(u64, u64, u64, String, String, String, Option<u64>)> = self
+            .db
+            .query_row(
+                "SELECT id,l2_from,l2_to,tip,root,bottom,l1_id FROM batches WHERE confirmed=1 AND l2_from<=?1 AND l2_to>=?1 ORDER BY id DESC LIMIT 1",
+                [height],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()?;
+        let (id, l2_from, l2_to, tip, root, bottom, l1_id) = match row {
+            Some(r) => r,
+            None => return Ok(None),
+        };
+        let bottom: Vec<(u64, String)> = serde_json::from_str(&bottom)?;
+        let index = match bottom
+            .iter()
+            .position(|(h, r)| *h == height && r == block_root)
+        {
+            Some(i) => i,
+            None => return Ok(None),
+        };
+        let hashes: Vec<_> = bottom
+            .iter()
+            .map(|(_, r)| stacks::util::hash::Sha512Trunc256Sum::from_hex(r))
+            .collect::<std::result::Result<_, _>>()?;
+        let path = super::batch::path(&hashes, index)
+            .into_iter()
+            .map(|(h, left)| (h.to_string(), left))
+            .collect();
+        Ok(Some((
+            Batch {
+                id,
+                l2_from,
+                l2_to,
+                tip,
+                root,
+                bottom,
+            },
+            l1_id,
+            path,
+        )))
     }
     pub fn ingest(&mut self, block: NewBlock) -> Result<()> {
         self.healthy()?;
@@ -184,6 +343,41 @@ impl Store {
                         "INSERT OR IGNORE INTO deposits(id,body) VALUES (?1,?2)",
                         params![id, serde_json::to_string(&event)?],
                     )?;
+                }
+                // Batch receipt (juice-net-bridge-v2): a successful print from OUR
+                // bridge matching a posted batch's range, tip and root, at
+                // confirmation depth. Settles every proposal in the range.
+                if event.committed {
+                    if let Some(ce) = &event.contract_event {
+                        if ce.contract_identifier == contract
+                            && ce.topic == "print"
+                            && named(&ce.value, "batch-commit")
+                        {
+                            if let Some((from, to, tip, root, l1_id)) = batch_receipt(&ce.value) {
+                                let id: Option<u64> = tx
+                                    .query_row(
+                                        "SELECT id FROM batches WHERE l2_from=?1 AND l2_to=?2 AND tip=?3 AND root=?4 AND confirmed=0 ORDER BY id LIMIT 1",
+                                        params![from, to, tip, root],
+                                        |r| r.get(0),
+                                    )
+                                    .optional()?;
+                                if let Some(id) = id {
+                                    tx.execute(
+                                        "UPDATE batches SET confirmed=1, l1_id=?2 WHERE id=?1",
+                                        params![id, l1_id],
+                                    )?;
+                                    tx.execute(
+                                        "UPDATE proposals SET confirmed=1 WHERE height BETWEEN ?1 AND ?2",
+                                        params![from, to],
+                                    )?;
+                                    tx.execute(
+                                        "INSERT OR REPLACE INTO meta VALUES ('settled_to',?1)",
+                                        [to.to_string()],
+                                    )?;
+                                }
+                            }
+                        }
+                    }
                 }
                 // Commit receipt must be a successful print from OUR bridge and must
                 // match the stored block/root. A broadcast HTTP 200 is not settlement.
@@ -341,6 +535,31 @@ impl Store {
         tx.commit()?;
         Ok(b)
     }
+}
+/// (l2-from, l2-to, l2-tip hex, batch-root hex, batch-id) from a batch-commit print.
+fn batch_receipt(v: &Value) -> Option<(u64, u64, String, String, u64)> {
+    use stacks::vm::types::SequenceData;
+    let t = match v {
+        Value::Tuple(t) => t,
+        _ => return None,
+    };
+    let uint = |k: &str| match t.data_map.get(k) {
+        Some(Value::UInt(n)) => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let buf = |k: &str| match t.data_map.get(k) {
+        Some(Value::Sequence(SequenceData::Buffer(b))) if b.data.len() == 32 => {
+            Some(stacks::util::hash::to_hex(&b.data))
+        }
+        _ => None,
+    };
+    Some((
+        uint("l2-from")?,
+        uint("l2-to")?,
+        buf("l2-tip")?,
+        buf("batch-root")?,
+        uint("batch-id")?,
+    ))
 }
 fn named(v: &Value, name: &str) -> bool {
     if let Value::Tuple(t) = v {
@@ -669,6 +888,67 @@ mod tests {
         assert_eq!(s.next_commit().unwrap(), Some(c));
         s.ingest(block(4, 4, 3, vec![])).unwrap();
         assert!(s.next_commit().unwrap().is_none());
+    }
+    #[test]
+    fn batch_receipt_settles_range_at_depth_and_serves_proofs() {
+        let mut s = Store::open(&path(), policy()).unwrap();
+        let r = |b: u8| stacks::util::hash::Sha512Trunc256Sum([b; 32]);
+        for h in 1..=4u64 {
+            let c = Commit {
+                height: h,
+                hash: format!("{:02x}", h).repeat(32),
+                root: if h == 2 || h == 4 { r(h as u8).to_string() } else { "00".repeat(32) },
+            };
+            s.stage(&c).unwrap();
+            s.save_slot(block(h, h as u8, 0, vec![]), Some(&c)).unwrap();
+        }
+        assert_eq!(s.unsettled_withdrawal_blocks().unwrap(), 2);
+        assert!(s.has_withdrawals(1, 4).unwrap());
+        assert!(!s.has_withdrawals(3, 3).unwrap());
+        let bottom = vec![(2u64, r(2).to_string()), (4u64, r(4).to_string())];
+        let root = super::super::batch::root(&[r(2), r(4)]);
+        let tx = s.db.transaction().unwrap();
+        let id = Store::insert_batch(
+            &tx,
+            &Batch { id: 0, l2_from: 1, l2_to: 4, tip: "04".repeat(32), root: root.to_string(), bottom },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let receipt = |tip: u8| {
+            let mut e = event(9);
+            e.contract_event.as_mut().unwrap().value = Value::Tuple(
+                TupleData::from_data(vec![
+                    ("event".try_into().unwrap(), Value::string_ascii_from_bytes(b"batch-commit".to_vec()).unwrap()),
+                    ("batch-id".try_into().unwrap(), Value::UInt(7)),
+                    ("l2-from".try_into().unwrap(), Value::UInt(1)),
+                    ("l2-to".try_into().unwrap(), Value::UInt(4)),
+                    ("l2-tip".try_into().unwrap(), Value::buff_from(vec![tip; 32]).unwrap()),
+                    ("batch-root".try_into().unwrap(), Value::buff_from(root.as_bytes().to_vec()).unwrap()),
+                ])
+                .unwrap(),
+            );
+            e
+        };
+        // wrong tip never settles; right one settles only at confirmation depth (2)
+        s.ingest(block(1, 1, 0, vec![receipt(0x05)])).unwrap();
+        s.ingest(block(2, 2, 1, vec![receipt(0x04)])).unwrap();
+        s.ingest(block(3, 3, 2, vec![])).unwrap();
+        assert!(!s.batch_confirmed(id).unwrap());
+        assert!(s.batch_proof(4, &r(4).to_string()).unwrap().is_none());
+        s.ingest(block(4, 4, 3, vec![])).unwrap();
+        assert!(s.batch_confirmed(id).unwrap());
+        assert_eq!(s.settled_to().unwrap(), 4);
+        assert_eq!(s.unsettled_withdrawal_blocks().unwrap(), 0);
+        let (b, l1_id, path) = s.batch_proof(4, &r(4).to_string()).unwrap().unwrap();
+        assert_eq!((b.l2_from, b.l2_to, l1_id), (1, 4, Some(7)));
+        let path: Vec<_> = path
+            .into_iter()
+            .map(|(h, l)| (stacks::util::hash::Sha512Trunc256Sum::from_hex(&h).unwrap(), l))
+            .collect();
+        assert_eq!(super::super::batch::fold(&r(4), &path), root);
+        // a block without withdrawals, or the wrong root, has no batch proof
+        assert!(s.batch_proof(3, &"00".repeat(32)).unwrap().is_none());
+        assert!(s.batch_proof(4, &r(9).to_string()).unwrap().is_none());
     }
     #[test]
     fn outbox_survives_restart_with_exact_signed_bytes() {

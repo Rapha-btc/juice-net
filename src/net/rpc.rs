@@ -1199,6 +1199,30 @@ impl ConversationHttp {
             })
             .collect();
 
+        // Juice net: once settled in an L1 batch, continue the path from the
+        // block root up to the batch root (same node hash), one sibling list.
+        let mut tuple_vec = tuple_vec;
+        let batch_proof = crate::net::WITHDRAWAL_BATCH_HOOK
+            .get()
+            .and_then(|hook| hook(requested_block_height, &withdrawal_tree.root()));
+        if let Some(proof) = batch_proof.as_ref() {
+            for (sibling_hash, is_sibling_left_side) in proof.siblings.iter() {
+                tuple_vec.push(Value::Tuple(
+                    TupleData::from_data(vec![
+                        (
+                            "hash".try_into().expect("valid Clarity name"),
+                            withdrawal::buffer_from_hash(sibling_hash.clone()),
+                        ),
+                        (
+                            "is-left-side".try_into().expect("valid Clarity name"),
+                            Value::Bool(*is_sibling_left_side),
+                        ),
+                    ])
+                    .expect("Failed to construct Clarity repr of merkle tree entry"),
+                ));
+            }
+        }
+
         let sibling_hashes = match Value::cons_list(tuple_vec, &crate::core::SUBNETS_STACKS_EPOCH) {
             Ok(list) => list,
             Err(_) => {
@@ -1213,7 +1237,12 @@ impl ConversationHttp {
             }
         };
 
-        let withdrawal_root = withdrawal::buffer_from_hash(withdrawal_tree.root());
+        let withdrawal_root = withdrawal::buffer_from_hash(
+            batch_proof
+                .as_ref()
+                .map(|p| p.root.clone())
+                .unwrap_or_else(|| withdrawal_tree.root()),
+        );
         let withdrawal_leaf_hash = withdrawal::buffer_from_hash(
             MerkleTree::<Sha512Trunc256Sum>::get_leaf_hash(&withdrawal_key_bytes),
         );
@@ -1237,6 +1266,7 @@ impl ConversationHttp {
                     .serialize_to_hex()
                     .expect("valid Clarity value serialization")
             ),
+            batch: batch_proof.map(|p| p.info),
         };
 
         HttpResponseType::GetWithdrawal(response_metadata, response)

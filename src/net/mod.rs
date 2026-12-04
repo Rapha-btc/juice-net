@@ -1260,7 +1260,38 @@ pub struct WithdrawalResponse {
     pub withdrawal_root: String,
     pub withdrawal_leaf_hash: String,
     pub sibling_hashes: String,
+    /// Juice net batched settlement: set once this block's withdrawals are in a
+    /// confirmed L1 batch. Then `withdrawal_root` is the BATCH root and
+    /// `sibling_hashes` continues from the block root up to it (one list).
+    /// Absent: the proof is to the block root, which no L1 batch has committed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<WithdrawalBatchInfo>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WithdrawalBatchInfo {
+    pub id: u64,
+    pub l2_from: u64,
+    pub l2_to: u64,
+    /// 0x-prefixed 32-byte batch root (raw hex, not Clarity-serialized).
+    pub root: String,
+}
+
+/// Batch proof for (L2 block height, block withdrawal root): the batch root and
+/// the siblings from the block root up to it, as (sibling hash, sibling is on
+/// the left). Registered by a settlement layer (Juice net's sequencer).
+pub struct WithdrawalBatchProof {
+    pub info: WithdrawalBatchInfo,
+    pub root: clarity::util::hash::Sha512Trunc256Sum,
+    pub siblings: Vec<(clarity::util::hash::Sha512Trunc256Sum, bool)>,
+}
+
+pub type WithdrawalBatchHook =
+    fn(u64, &clarity::util::hash::Sha512Trunc256Sum) -> Option<WithdrawalBatchProof>;
+
+/// Set at most once by the node binary (Juice net local sequencer).
+pub static WITHDRAWAL_BATCH_HOOK: std::sync::OnceLock<WithdrawalBatchHook> =
+    std::sync::OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UnconfirmedTransactionStatus {

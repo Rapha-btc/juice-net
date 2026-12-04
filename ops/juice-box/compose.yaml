@@ -26,11 +26,18 @@ services:
       JUICE_CONTAINER_ISOLATED: '1'
       JUICE_SEQUENCER_PROFILE: ${JUICE_SEQUENCER_PROFILE:-fake-mainnet}
       JUICE_SLOT_MS: '500'
-      JUICE_MAX_UNCOMMITTED: '200'
+      # Batched settlement (juice-net-bridge-v2): the brake counts only accepted
+      # blocks WITH withdrawals not yet in a confirmed batch; empty blocks never stall L2.
+      JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS: '200'
+      # At most one commit-batch per Bitcoin burn block (Stacks tenure), only with pending withdrawals.
+      JUICE_COMMIT_EVERY_BURN_BLOCKS: ${JUICE_COMMIT_EVERY_BURN_BLOCKS:-1}
+      # Heartbeat: anchor the L2 tip even with zero withdrawals (6 h; e.g. 3600 for hourly).
+      JUICE_HEARTBEAT_SECS: ${JUICE_HEARTBEAT_SECS:-21600}
+      JUICE_MAX_BATCH_BLOCKS: '50000'
       JUICE_L1_CONFIRMATIONS: ${JUICE_L1_CONFIRMATIONS:-12}
       JUICE_L1_NETWORK: ${JUICE_L1_NETWORK:-mainnet}
       JUICE_L1_RPC: ${JUICE_L1_RPC:?set the local mainnet node RPC URL}
-      JUICE_BRIDGE: ${JUICE_BRIDGE:?set the deployed juice-net-subnet principal}
+      JUICE_BRIDGE: ${JUICE_BRIDGE:?set the deployed bridge principal (SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-bridge-v2)}
       JUICE_L1_START_HEIGHT: ${JUICE_L1_START_HEIGHT:?set the checkpoint before bridge activation}
       JUICE_L1_START_HASH: ${JUICE_L1_START_HASH:?set that Stacks index-block hash}
       JUICE_OBSERVER_TOKEN_FILE: /run/secrets/observer-token

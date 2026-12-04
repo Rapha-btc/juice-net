@@ -6,6 +6,69 @@ There is no fake-only restriction or synthetic L2 gas allocation. The operator
 plans dust/small real-asset testing; no public-chain operations were run here.
 Fund L2 transaction fees through an ordinary L1 STX deposit.
 
+## Batched settlement (feat/batch-settlement) — replaces per-block commits
+
+The NEXT bridge is `juice-net-contracts/contracts/juice-net-bridge-v2.clar`, to be
+deployed by account 0 as **`SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-bridge-v2`**
+(it reuses the live `SPV9K21….subnet-traits`). The dry-run `juice-net-subnet` below
+stays as is; a v2 bridge needs a fresh sequencer data dir (policy/contract change).
+
+- **L2 speed is independent of L1.** Slots are produced every `JUICE_SLOT_MS`
+  whatever L1 does. The brake (`JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS`, default 200;
+  legacy name `JUICE_MAX_UNCOMMITTED`) counts only accepted blocks that carry
+  withdrawals and aren't in a confirmed batch. Empty blocks never stall L2.
+- **One `commit-batch` per Bitcoin burn block (Stacks tenure), only with pending
+  withdrawals** (`JUICE_COMMIT_EVERY_BURN_BLOCKS`, default 1), otherwise a
+  **heartbeat** every `JUICE_HEARTBEAT_SECS` (default 21600 = 6 h; 3600 for hourly)
+  that anchors the L2 tip with the all-zero root. The bridge also refuses a
+  second batch in the same Stacks block or burn block.
+- **Batch root** = Merkle tree over the per-block withdrawal roots of the range's
+  blocks that have withdrawals (height order), same node hash as the withdrawal
+  tree (`sha512/256(0x01‖l‖r)`, odd rows duplicate). One withdrawal block ⇒ batch
+  root = its block root. Ranges are strictly increasing; a withdrawal's `height`
+  must lie in its batch's range; a leaf pays once overall.
+- **Commit range:** `[settled_to + 1, highest accepted L2 block]`, at most
+  `JUICE_MAX_BATCH_BLOCKS` (50,000) per batch. Every root comes from canonical L2
+  headers; the batch's tip must equal the durable proposal at `l2-to`. Batch row +
+  signed tx + cadence marks are fsynced before broadcast; retries reuse identical
+  bytes; HTTP 200 is not settlement (the `batch-commit` print at 12-block depth is).
+
+### Withdrawal proof (wallets)
+
+`GET /v2/withdrawal/stx/<l2-height>/<sender>/<withdrawal-id>/<amount>` keeps its
+path and fields (`withdrawal_root`, `withdrawal_leaf_hash`, `sibling_hashes`, all
+Clarity-serialized hex). New optional field:
+
+```json
+"batch": { "id": 3, "l2_from": 9001, "l2_to": 9100, "root": "0x…32 bytes…" }
+```
+
+- **`batch` present:** the block is in a confirmed batch. `withdrawal_root` is the
+  BATCH root and `sibling_hashes` already continues from the block root up to it
+  (one list). Pass them to `withdraw-stx` as before.
+- **`batch` absent:** `withdrawal_root` is the block root, which no L1 batch has
+  committed yet; wallets show "waiting for L1 commit" and poll again. The challenge
+  window then runs from the batch commit.
+
+### Cost (fee floor 10,000 uSTX, cap 100,000 uSTX per commit)
+
+| Load | commits/day | STX/day at floor | STX/day at cap |
+|---|---|---|---|
+| idle (heartbeats only) | 4 | 0.04 | 0.4 |
+| 10 withdrawals/day spread out | ≤ 14 | ≤ 0.14 | ≤ 1.4 |
+| worst case (withdrawals every tenure) | ≤ 144 + 4 | ≤ 1.48 | ≤ 14.8 |
+
+(vs. ~one commit per Stacks block with per-block commits: ~100 STX/day.)
+
+### Dust-phase emergency sweep (self-destructing backdoor)
+
+While Juice net holds only dust, the bridge admin can recover the escrow if the
+sequencer is lost: `propose-sweep(recipient)` only while paused →
+`execute-sweep` (all STX) only ≥ 144 burn blocks later and still paused →
+`sweep-ft` / `sweep-nft` per registered asset; `cancel-sweep` any time;
+`renounce-sweep` disables it forever. It **expires by itself** at deploy burn
+height + 8640 (~60 days). Guardians can't sweep. Read-only: `get-sweep-state`.
+
 ## Live bridge coordinates (provided by the operator)
 
 - Bridge: `SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-subnet`

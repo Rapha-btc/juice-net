@@ -1,5 +1,6 @@
 //! Single-operator sequencer. Virtual full-anchor slots are distinct from L1.
 //! SQLite journal is authoritative; the inherited indexer is replayed on restart.
+pub mod batch;
 pub mod committer;
 pub mod store;
 use crate::{burnchains::mock_events::MockController, Config};
@@ -124,21 +125,16 @@ pub fn start(
             while running.load(Ordering::SeqCst) {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 let healthy = state.lock().unwrap().healthy().is_ok();
-                let max: u64 = std::env::var("JUICE_MAX_UNCOMMITTED")
-                    .unwrap_or("200".into())
-                    .parse()
-                    .unwrap();
-                let backlog: u64 = state
-                    .lock()
-                    .unwrap()
-                    .db
-                    .query_row(
-                        "SELECT COUNT(*) FROM proposals WHERE confirmed=0",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                let capped = std::env::var("JUICE_L1_KEY_FILE").is_ok() && backlog >= max;
+                // Batched settlement: L2 never waits for L1 posting of EMPTY
+                // blocks. The brake bounds only accepted blocks that carry
+                // withdrawals and aren't in a confirmed batch yet.
+                let max = max_unsettled_withdrawal_blocks();
+                let backlog = state.lock().unwrap().unsettled_withdrawal_blocks().unwrap();
+                let capped = slot_capped(
+                    std::env::var("JUICE_L1_KEY_FILE").is_ok(),
+                    backlog,
+                    max,
+                );
                 if healthy && !capped && MockController::has_staged_commit() {
                     slots.next_block(None);
                 }
@@ -149,7 +145,72 @@ pub fn start(
             }
         })
         .unwrap();
+    let _ = stacks::net::WITHDRAWAL_BATCH_HOOK.set(withdrawal_batch_proof);
     Arc::new(DepositChannel {
         state: self::state(),
     })
+}
+
+/// JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS (legacy name JUICE_MAX_UNCOMMITTED), default 200.
+pub fn max_unsettled_withdrawal_blocks() -> u64 {
+    std::env::var("JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS")
+        .or_else(|_| std::env::var("JUICE_MAX_UNCOMMITTED"))
+        .unwrap_or("200".into())
+        .parse()
+        .expect("Invalid JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS")
+}
+
+/// Slot production pauses only while too many withdrawal-carrying blocks wait
+/// for settlement (and only when an L1 committer exists at all).
+pub fn slot_capped(has_committer: bool, unsettled_withdrawal_blocks: u64, max: u64) -> bool {
+    has_committer && unsettled_withdrawal_blocks >= max
+}
+
+/// RPC hook: the path from a block withdrawal root up to its confirmed batch root.
+fn withdrawal_batch_proof(
+    height: u64,
+    block_root: &stacks::util::hash::Sha512Trunc256Sum,
+) -> Option<stacks::net::WithdrawalBatchProof> {
+    let found = STATE
+        .lock()
+        .ok()?
+        .as_ref()?
+        .clone()
+        .lock()
+        .ok()?
+        .batch_proof(height, &block_root.to_string())
+        .ok()??;
+    let (b, l1_id, path) = found;
+    let root = stacks::util::hash::Sha512Trunc256Sum::from_hex(&b.root).ok()?;
+    let siblings = path
+        .into_iter()
+        .map(|(h, left)| {
+            stacks::util::hash::Sha512Trunc256Sum::from_hex(&h)
+                .ok()
+                .map(|h| (h, left))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(stacks::net::WithdrawalBatchProof {
+        info: stacks::net::WithdrawalBatchInfo {
+            id: l1_id.unwrap_or(b.id),
+            l2_from: b.l2_from,
+            l2_to: b.l2_to,
+            root: format!("0x{}", b.root),
+        },
+        root,
+        siblings,
+    })
+}
+
+#[cfg(test)]
+mod brake_tests {
+    #[test]
+    fn empty_blocks_never_stall_slots() {
+        // 10,000 unposted EMPTY blocks count 0 toward the brake.
+        assert!(!super::slot_capped(true, 0, 200));
+        assert!(!super::slot_capped(true, 199, 200));
+        assert!(super::slot_capped(true, 200, 200));
+        // no committer configured: never capped
+        assert!(!super::slot_capped(false, 10_000, 200));
+    }
 }

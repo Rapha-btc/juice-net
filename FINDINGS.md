@@ -637,3 +637,56 @@ window. The canonical bridge was not weakened to make this test pass.
 
 The local containers were stopped after evidence capture. No public-chain RPC,
 deployment, keys, or raw observer archives are included in this evidence commit.
+
+## 2026-12-04 — batched settlement (branch `feat/batch-settlement`)
+
+Problem: Hiro's ABI commits every 500 ms L2 block separately (at most one per
+Stacks block). The sequencer therefore throttled at 200 unsettled proposals, so
+with broadcast off Juice net froze at L2 height 199, and posting every block would
+cost ~100 STX/day while throttling L2 to L1 speed.
+
+Design (implemented, not deployed):
+- **Bridge `juice-net-bridge-v2`** (to deploy as
+  `SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-bridge-v2`, reusing the live
+  `subnet-traits`): `commit-batch(l2-from, l2-to, l2-tip, target-chain-tip,
+  target-chain-height, batch-root)` replaces `commit-block`. One batch root per
+  strictly-increasing, non-overlapping L2 range; empty heartbeat batches use the
+  zero root (registered nowhere). Batch root = Merkle over the per-block withdrawal
+  roots of the range's withdrawal blocks, same node hash as the withdrawal tree, so
+  a proof is ONE sibling list (leaf → block root → batch root) checked by Hiro's
+  unchanged fold. A withdrawal's height must lie in its batch range and a leaf pays
+  once overall. One batch per Stacks block AND per burn block. `rewind-l2` (paused,
+  admin) re-opens a revoked range. Deposits, leaf hashes and every Juice safety
+  addition unchanged. Plus a **dust-phase emergency sweep**: propose while paused,
+  execute ≥ 144 burn blocks later, cancel/renounce, self-expires at deploy + 8640
+  burn blocks (~60 days); guardians can't sweep.
+- **Sequencer**: slot production no longer waits on L1. The brake counts only
+  accepted blocks WITH withdrawals not yet in a confirmed batch
+  (`JUICE_MAX_UNSETTLED_WITHDRAWAL_BLOCKS`, default 200). The committer posts at
+  most one batch per burn block (`JUICE_COMMIT_EVERY_BURN_BLOCKS`, default 1) and
+  only with pending withdrawals, else a heartbeat every `JUICE_HEARTBEAT_SECS`
+  (default 21600). Range = `[settled_to+1, highest accepted block]` (≤
+  `JUICE_MAX_BATCH_BLOCKS`), built from canonical L2 headers; durable batch row +
+  signed tx fsynced before broadcast; identical bytes on retry; settlement only by
+  the `batch-commit` print at confirmation depth.
+- **Proof RPC**: `/v2/withdrawal/...` unchanged path/fields plus optional
+  `batch {id, l2_from, l2_to, root}`. When present, `withdrawal_root` is the batch
+  root and `sibling_hashes` reaches it; absent = not yet in a confirmed batch.
+  Implemented as a hook the node binary registers (`stacks::net::WITHDRAWAL_BATCH_HOOK`).
+
+Cost (fee floor 10,000 uSTX/commit): idle 4 heartbeats/day ≈ 0.04 STX; 10
+withdrawals/day ≈ ≤ 14 commits ≈ ≤ 0.14 STX; worst case one per tenure ≈ 148
+commits ≈ 1.48 STX/day (≤ 14.8 STX at the 100,000 uSTX cap).
+
+Verification: clarinet 17 new tests (28 total) pass; Rust `local_sequencer` 27
+tests pass (8 new: batch tree/path/fold incl. leaf→block→batch, cadence incl.
+per-burn-block and heartbeat, empty blocks never stall, batch receipt settles at
+depth and serves proofs, commit-batch tx bytes reused after a lost ack, no network
+call when nothing is due); stxer mainnet fork 107/107 on the exact unversioned
+deploy bytes (`README-juice-net-bridge-v2-stxer.md`). Not run: an end-to-end
+local L1 loop with the v2 bridge and the real node RPC hook (unit-tested only).
+
+Migration: v2 is a new contract → new `JUICE_BRIDGE`, fresh data dir, new
+checkpoint just before its deploy, new `JUICE_BRIDGE_SOURCE_SHA256`; wallets keep
+the same proof call but must read the batch root from `withdrawal_root` (already
+what they pass) and treat a missing `batch` as "waiting for L1 commit".

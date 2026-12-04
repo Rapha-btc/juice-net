@@ -565,6 +565,64 @@ impl DirectCommitter {
             .expect("Failed to get signed transaction from signer"))
     }
 
+    /// Juice net batched settlement: juice-net-bridge-v2 `commit-batch(l2-from,
+    /// l2-to, l2-tip, target-chain-tip, target-chain-height, batch-root)`.
+    /// Same signing, version, chain id and post-condition mode as commit-block.
+    pub(crate) fn make_batch_contract_call(
+        &self,
+        sender: &StacksPrivateKey,
+        sender_nonce: u64,
+        tx_fee: u64,
+        l2_from: u64,
+        l2_to: u64,
+        l2_tip: BlockHeaderHash,
+        target_tip: BurnchainHeaderHash,
+        target_height: u64,
+        batch_root: Sha512Trunc256Sum,
+    ) -> Result<StacksTransaction, Error> {
+        let QualifiedContractIdentifier {
+            issuer: contract_addr,
+            name: contract_name,
+        } = self.config.contract_identifier.clone();
+        let version = if self.config.is_mainnet() {
+            TransactionVersion::Mainnet
+        } else {
+            TransactionVersion::Testnet
+        };
+        let payload = TransactionContractCall {
+            address: contract_addr.into(),
+            contract_name,
+            function_name: ClarityName::try_from("commit-batch").expect("valid function name"),
+            function_args: vec![
+                ClarityValue::UInt(l2_from.into()),
+                ClarityValue::UInt(l2_to.into()),
+                ClarityValue::buff_from(l2_tip.as_bytes().to_vec())
+                    .map_err(|_| Error::BadCommitment)?,
+                ClarityValue::buff_from(target_tip.as_bytes().to_vec())
+                    .map_err(|_| Error::BadCommitment)?,
+                ClarityValue::UInt(target_height.into()),
+                ClarityValue::buff_from(batch_root.as_bytes().to_vec())
+                    .map_err(|_| Error::BadCommitment)?,
+            ],
+        };
+        let mut sender_spending_condition = TransactionSpendingCondition::new_singlesig_p2pkh(
+            StacksPublicKey::from_private(sender),
+        )
+        .expect("Failed to create p2pkh spending condition from public key.");
+        sender_spending_condition.set_nonce(sender_nonce);
+        sender_spending_condition.set_tx_fee(tx_fee);
+        let auth = TransactionAuth::Standard(sender_spending_condition);
+        let mut unsigned_tx = StacksTransaction::new(version, auth, payload.into());
+        unsigned_tx.anchor_mode = self.config.anchor_mode.clone();
+        unsigned_tx.post_condition_mode = TransactionPostConditionMode::Allow;
+        unsigned_tx.chain_id = self.config.chain_id;
+        let mut tx_signer = StacksTransactionSigner::new(&unsigned_tx);
+        tx_signer.sign_origin(sender).unwrap();
+        Ok(tx_signer
+            .get_tx()
+            .expect("Failed to get signed transaction from signer"))
+    }
+
     pub fn make_commit_tx(
         &self,
         committed_block_hash: BlockHeaderHash,
