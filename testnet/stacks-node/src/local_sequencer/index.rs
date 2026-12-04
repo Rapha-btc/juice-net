@@ -292,6 +292,11 @@ fn withdrawals(receipt: &StacksTransactionReceipt) -> Vec<Json> {
                         "amount": get("amount").and_then(|v| v.expect_u128().ok()).map(|a| a.to_string()),
                         "nft_id": get("id").and_then(|v| v.expect_u128().ok()).map(|a| a.to_string()),
                         "asset_contract": get("asset-contract").map(|v| v.to_string().trim_start_matches('\'').to_string()),
+                        // L1 token the bridge pays (JUICE_L1_ASSET_MAP), for withdraw-ft/nft-asset.
+                        "l1_asset_contract": get("asset-contract").and_then(|v| v.expect_principal().ok()).and_then(|p| match p {
+                            clarity::vm::types::PrincipalData::Contract(c) => Some(stacks::clarity_vm::withdrawal::leaf_asset_contract(&c).to_string()),
+                            _ => None,
+                        }),
                     }));
                 }
             }

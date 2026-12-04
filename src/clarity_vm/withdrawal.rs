@@ -11,6 +11,67 @@ use clarity::vm::Value;
 use regex::internal::Input;
 use std::collections::BTreeMap;
 
+/// Juice net: L2 -> L1 asset map for withdrawal leaves.
+///
+/// The L1 bridge checks a token withdrawal leaf against the L1 token contract
+/// (`leaf-hash-withdraw-ft (contract-of ft-contract) ...`), while the L2
+/// withdrawal event names the L2 token contract. Hiro only worked when both
+/// layers used the same principal (same deployer and name), which is
+/// impossible for tokens like sBTC (an SM multisig deployer). So every node
+/// translates a mapped L2 contract to its L1 contract inside the leaf.
+///
+/// Source: env `JUICE_L1_ASSET_MAP="<l2-contract>=<l1-contract>,..."`, read once.
+/// It is consensus-relevant: every node that builds or verifies withdrawal
+/// roots (sequencer, followers, validators) must use the same map. Unmapped
+/// contracts (STX, or Hiro-style same-principal deployments) are unchanged, so
+/// all roots built before a mapping is added stay identical.
+static L1_ASSET_MAP: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<QualifiedContractIdentifier, QualifiedContractIdentifier>>> =
+    std::sync::OnceLock::new();
+
+/// Parse `l2=l1,l2=l1`; invalid entries are rejected loudly.
+pub fn parse_l1_asset_map(
+    s: &str,
+) -> Result<std::collections::HashMap<QualifiedContractIdentifier, QualifiedContractIdentifier>, String> {
+    let mut out = std::collections::HashMap::new();
+    for pair in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (l2, l1) = pair.split_once('=').ok_or_else(|| format!("bad asset map entry {pair}"))?;
+        let l2 = QualifiedContractIdentifier::parse(l2.trim()).map_err(|e| format!("bad L2 contract {l2}: {e}"))?;
+        let l1 = QualifiedContractIdentifier::parse(l1.trim()).map_err(|e| format!("bad L1 contract {l1}: {e}"))?;
+        if out.insert(l2.clone(), l1).is_some() {
+            return Err(format!("duplicate L2 contract {l2}"));
+        }
+    }
+    Ok(out)
+}
+
+fn l1_asset_map() -> &'static std::sync::RwLock<std::collections::HashMap<QualifiedContractIdentifier, QualifiedContractIdentifier>> {
+    L1_ASSET_MAP.get_or_init(|| {
+        let raw = std::env::var("JUICE_L1_ASSET_MAP").unwrap_or_default();
+        let map = parse_l1_asset_map(&raw).expect("Invalid JUICE_L1_ASSET_MAP");
+        if !map.is_empty() {
+            info!("Juice net L1 asset map loaded"; "entries" => map.len());
+        }
+        std::sync::RwLock::new(map)
+    })
+}
+
+/// Replace the map (tests and explicit operator tooling only).
+pub fn set_l1_asset_map(
+    map: std::collections::HashMap<QualifiedContractIdentifier, QualifiedContractIdentifier>,
+) {
+    *l1_asset_map().write().expect("asset map lock") = map;
+}
+
+/// The contract a withdrawal leaf names: the mapped L1 contract, else itself.
+pub fn leaf_asset_contract(contract: &QualifiedContractIdentifier) -> QualifiedContractIdentifier {
+    l1_asset_map()
+        .read()
+        .expect("asset map lock")
+        .get(contract)
+        .cloned()
+        .unwrap_or_else(|| contract.clone())
+}
+
 fn is_subnet_contract_event(contract: &QualifiedContractIdentifier, function: &String) -> bool {
     if function != "print" {
         return false;
@@ -264,7 +325,7 @@ pub fn make_key_for_nft_withdrawal(
     id: u128,
     block_height: u64,
 ) -> Value {
-    let asset_contract = Value::Principal(PrincipalData::from(contract_identifier.clone()));
+    let asset_contract = Value::Principal(PrincipalData::from(leaf_asset_contract(contract_identifier)));
     TupleData::from_data(vec![
         (
             "type".try_into().expect("valid Clarity name"),
@@ -302,7 +363,7 @@ pub fn make_key_for_ft_withdrawal(
     amount: u128,
     block_height: u64,
 ) -> Value {
-    let asset_contract = Value::Principal(PrincipalData::from(contract_identifier.clone()));
+    let asset_contract = Value::Principal(PrincipalData::from(leaf_asset_contract(contract_identifier)));
     TupleData::from_data(vec![
         (
             "type".try_into().expect("valid Clarity name"),
@@ -400,6 +461,31 @@ mod test {
     use clarity::vm::events::StacksTransactionEvent;
     use clarity::vm::types::QualifiedContractIdentifier;
     use clarity::vm::Value;
+
+    #[test]
+    fn juice_l1_asset_map_rewrites_token_leaves_only_for_mapped_contracts() {
+        use crate::clarity_vm::withdrawal::{
+            leaf_asset_contract, make_key_for_ft_withdrawal, parse_l1_asset_map, set_l1_asset_map,
+        };
+        let l2 = QualifiedContractIdentifier::parse("SP14DAV3ECWXAK5HXXY1XMF315EJTQE58CPQGAY12.sbtc-l2").unwrap();
+        let l1 = QualifiedContractIdentifier::parse("SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token").unwrap();
+        let other = QualifiedContractIdentifier::parse("SP14DAV3ECWXAK5HXXY1XMF315EJTQE58CPQGAY12.other").unwrap();
+        let map = parse_l1_asset_map(&format!(" {}={} ,", l2, l1)).unwrap();
+        assert!(parse_l1_asset_map("nonsense").is_err());
+        assert!(parse_l1_asset_map(&format!("{l2}={l1},{l2}={l1}")).is_err());
+        let sender = PrincipalData::parse("SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T").unwrap();
+        let unmapped_before = make_key_for_ft_withdrawal(&sender, 0, &l2, 5, 9);
+        set_l1_asset_map(map);
+        assert_eq!(leaf_asset_contract(&l2), l1);
+        assert_eq!(leaf_asset_contract(&other), other);
+        let mapped = make_key_for_ft_withdrawal(&sender, 0, &l2, 5, 9);
+        let direct_l1 = make_key_for_ft_withdrawal(&sender, 0, &l1, 5, 9);
+        // the leaf names the L1 token, exactly what the L1 bridge recomputes
+        assert_eq!(mapped, direct_l1);
+        assert_ne!(mapped, unmapped_before);
+        set_l1_asset_map(Default::default());
+        assert_eq!(make_key_for_ft_withdrawal(&sender, 0, &l2, 5, 9), unmapped_before);
+    }
 
     #[test]
     fn test_verify_withdrawal_merkle_tree() {

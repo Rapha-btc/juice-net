@@ -373,3 +373,68 @@ forward costs the producer 0.01 STX on L1.
 5. Verify: `curl https://juicenet.juiceofbtc.com/v2/juice/address/<SP…>/txs?limit=5` returns
    200 with `indexed_tip` near `/v2/info`'s `stacks_tip_height`. Then
    `curl https://juicenet.juiceofbtc.com/v2/juice/tx/<txid>` returns the tx.
+
+
+## Tokens on Juice net: sBTC and USDCx (feat/l2-tokens)
+
+L1 tokens and their Juice net (L2) copies:
+
+| Token | L1 contract (bridge escrow) | asset | decimals | L2 contract (Juice net) |
+|---|---|---|---|---|
+| sBTC | `SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token` | `sbtc-token` | 8 | `<OPERATOR>.sbtc-l2` |
+| USDCx | `SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx` | `usdcx-token` | 6 | `<OPERATOR>.usdcx-l2` |
+
+`<OPERATOR>` = the SP address of `l2-miner-key` (`l2-operator.mjs address`). The L2
+contracts are `juice-net-contracts/l2/{sbtc,usdcx}-l2.clar` (Hiro L2 FT pattern:
+minted only by `deposit-from-burnchain` from the boot address, burned only via the
+boot `.subnet` `ft-withdraw?`). `juice-net-contracts/l2/check.sh` compile-checks them.
+
+**Why `JUICE_L1_ASSET_MAP` is required.** The L1 bridge checks an FT/NFT withdrawal
+leaf against the **L1** token (`leaf-hash-withdraw-ft (contract-of ft-contract) …`),
+while the L2 withdrawal event names the **L2** contract. Hiro only worked when both
+layers used the same principal (same deployer and name), impossible for sBTC (an SM
+multisig deployer). Every node therefore maps `<l2>=<l1>` inside the withdrawal leaf
+(`src/clarity_vm/withdrawal.rs`, `leaf_asset_contract`). It is consensus-relevant:
+the sequencer and every follower/validator must use the same map. Unmapped contracts
+and STX are unchanged, so existing roots stay identical: **no data wipe**.
+
+Set in `/opt/juice-net/.env` (after the operator address is known):
+
+    JUICE_L1_ASSET_MAP=<OPERATOR>.sbtc-l2=SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token,<OPERATOR>.usdcx-l2=SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx
+
+### Bring-up (in this order)
+
+1. **Image:** swap to the feat/l2-tokens image (no wipe), with `JUICE_L1_ASSET_MAP` set as above.
+   The index's withdrawals now also carry `l1_asset_contract`.
+2. **Operator address and funds** (run the helper in a throwaway node container; it
+   reads `/run/secrets/l2-miner-key` and prints only addresses/txids):
+
+       docker run --rm --network host -v /opt/juice-net/secrets:/run/secrets:ro \
+         -v /opt/juice-net/l2:/l2:ro -v /opt/juice-net/l2-operator.mjs:/op.mjs:ro node:20-alpine \
+         sh -c "cd /tmp && npm i -s @stacks/transactions@7.6.0 >/dev/null && cp /op.mjs . && node op.mjs address"
+
+   Send ~0.1 STX on **L1** to that address. Then `node op.mjs deposit-l1 50000` (0.05 STX
+   into the bridge for that same address) and wait ~12 Stacks blocks: `node op.mjs balance`
+   shows its Juice net STX. That pays the two L2 deploy fees.
+3. **Deploy on Juice net:** copy `l2/sbtc-l2.clar` and `l2/usdcx-l2.clar` to `/opt/juice-net/l2/`, then
+   `node op.mjs deploy /l2/sbtc-l2.clar sbtc-l2` and `node op.mjs deploy /l2/usdcx-l2.clar usdcx-l2`.
+   Confirm each through `/v2/juice/tx/<txid>` (status `success`).
+4. **Register on L1** (bridge admin = faktory-dao bot, account 0), dry run first:
+
+       curl -s -X POST https://faktory-dao-backend.vercel.app/api/bot/init-juice-net \
+         -H "Authorization: Bearer $CRON_SECRET" -H "Content-Type: application/json" \
+         -d '{"dryRun":true,"registerFts":{"sbtcL2":"<OPERATOR>.sbtc-l2","usdcxL2":"<OPERATOR>.usdcx-l2"}}'
+
+   then the same without `dryRun`. It calls `register-new-ft-contract` for each and
+   sets their daily caps (default 0.001 BTC and 10 USDCx per 144 burn blocks). The
+   node sees the `register-contract` prints and registers them in the L2 boot
+   `.subnet` (`register-asset-contract`).
+5. **Test with dust:** deposit a few sats of sBTC (`deposit-ft-asset`), see it on Juice
+   net, withdraw (`ft-withdraw?` on L2, then the L1 claim / auto-claim).
+
+### Wallet calls
+- **Deposit (L1):** `juice-net-bridge-v2.deposit-ft-asset(<L1 token>, amount, me, none)`. Post-condition: me sends exactly `amount` of `<L1 token>::<asset>`.
+- **Balance on Juice net:** `<OPERATOR>.sbtc-l2.get-balance(me)` / `usdcx-l2` through `/v2/contracts/call-read` (gateway allowlisted).
+- **Send on Juice net:** `<OPERATOR>.sbtc-l2.transfer(amount, me, to, memo)`, chain id 0x55005500. Post-condition: me sends `amount` of `<OPERATOR>.sbtc-l2::sbtc-token`.
+- **Withdraw step 1 (Juice net):** `SP000000000000000000002Q6VF78.subnet.ft-withdraw?(<OPERATOR>.sbtc-l2, amount, me)`.
+- **Withdraw step 2 (L1, or auto-claim):** `withdraw-ft-asset(<L1 token>, amount, me, withdrawal-id, height, none, none, root, leaf, siblings)`. The proof comes from `/v2/withdrawal/ft/<height>/<me>/<id>/<OPERATOR>/sbtc-l2/<amount>`; the leaf already names the L1 token.

@@ -33,6 +33,8 @@ services:
       JUICE_COMMIT_EVERY_BURN_BLOCKS: ${JUICE_COMMIT_EVERY_BURN_BLOCKS:-1}
       # Heartbeat: anchor the L2 tip even with zero withdrawals (6 h; e.g. 3600 for hourly).
       JUICE_HEARTBEAT_SECS: ${JUICE_HEARTBEAT_SECS:-21600}
+      # L2 token contract = L1 token, for withdrawal leaves (consensus-relevant; see README).
+      JUICE_L1_ASSET_MAP: ${JUICE_L1_ASSET_MAP:-}
       JUICE_MAX_BATCH_BLOCKS: '50000'
       JUICE_L1_CONFIRMATIONS: ${JUICE_L1_CONFIRMATIONS:-12}
       JUICE_L1_NETWORK: ${JUICE_L1_NETWORK:-mainnet}
