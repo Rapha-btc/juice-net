@@ -1,0 +1,790 @@
+{
+ "simulation": "https://stxer.xyz/simulations/mainnet/fc8df4dac197a62f72363b759de3437c",
+ "passed": 107,
+ "failed": 0,
+ "total": 107,
+ "deployedAs": "unversioned",
+ "sources": {
+  "juice-net-test-token": {
+   "sourceSha256": "07a53feb969622472c99990f6bc328dd8133d1cbb1b1714c2eb260941ad99bba",
+   "sourceBytes": 1358,
+   "deploySha256": "6ad0c67868ae45d2d6abd7861ecbd14aff9b2e7fe408d34eeb52e3d27e12e80a",
+   "deploySha512_256": "09156899531246279353cbdf705c67887f40bdab1f6bc7c092165e6037ee4977",
+   "deployBytes": 1196
+  },
+  "juice-net-bridge-v2": {
+   "sourceSha256": "b630069b1f7be8d1f2609f6b9c7c075ee4db8dc000be3f1efd142c617f500979",
+   "sourceBytes": 48798,
+   "deploySha256": "4c38e064dbefc302c525d8634781d7e0e68bc7a95f1fbf97e8d1735ba2cf96d1",
+   "deploySha512_256": "6594e5368e0d327bb8c3ee4fbd826cf675ba16e8f46efc468e7fd992214d9e6c",
+   "deployBytes": 33210
+  }
+ },
+ "groups": {
+  "D deploy (exact ship bytes; live subnet-traits reused)": "7/7",
+  "A admin setup": "7/7",
+  "P deposits (unchanged events)": "4/4",
+  "C commit-batch rules": "15/15",
+  "H heartbeat": "6/6",
+  "W withdrawals against batch roots": "20/20",
+  "X pause, revoke, rewind": "20/20",
+  "M two-step admin": "6/6",
+  "N no admin path to the escrow (except the fenced sweep)": "5/5",
+  "S dust-phase sweep (self-destructing)": "17/17"
+ },
+ "findings": [],
+ "notes": [
+  "Sweep expiry (deploy burn + 8640) is covered by the clarinet test 'expires ~60 days'; stxer advancing 8640 burn blocks is not run here"
+ ],
+ "rows": [
+  {
+   "n": 1,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D deploy juice-net-test-token (1196 B) as UNVERSIONED",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 2,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D juice-net-test-token deployed",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 3,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D deploy juice-net-bridge-v2 (33210 B) as UNVERSIONED",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 4,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D juice-net-bridge-v2 deployed",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 5,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D contract-hash? == sha512/256 of the deploy bytes",
+   "passed": true,
+   "detail": "6594e5368e0d327bb8c3ee4fbd826cf675ba16e8f46efc468e7fd992214d9e6c"
+  },
+  {
+   "n": 6,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D initial: admin = miner = deployer, not paused, challenge 6, no batch",
+   "passed": true,
+   "detail": "{\"admin\":\"SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22\",\"batch-count\":\"u0\",\"challenge-blocks\":\"u6\",\"last-l2-to\":\"u0\",\"miner\":\"SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22\",\"paused\":false,\"pending-admin\":null,\"unpause-at\":null}"
+  },
+  {
+   "n": 7,
+   "group": "D deploy (exact ship bytes; live subnet-traits reused)",
+   "label": "D sweep open, expires = deploy burn + 8640, delay 144",
+   "passed": true,
+   "detail": "{\"delay\":\"u144\",\"executed-to\":null,\"expires-at\":\"u987321\",\"open\":true,\"proposal\":null,\"renounced\":false}"
+  },
+  {
+   "n": 8,
+   "group": "A admin setup",
+   "label": "A1 STRANGER update-miner -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 9,
+   "group": "A admin setup",
+   "label": "A2 update-miner(MINER)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 10,
+   "group": "A admin setup",
+   "label": "A3 set-guardian(GUARDIAN)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 11,
+   "group": "A admin setup",
+   "label": "A4 register test token",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 12,
+   "group": "A admin setup",
+   "label": "A5 STX cap 50000000",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 13,
+   "group": "A admin setup",
+   "label": "A6 test token cap 5000000",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 14,
+   "group": "A admin setup",
+   "label": "A7 mint 100 JNTEST to USER",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 15,
+   "group": "P deposits (unchanged events)",
+   "label": "P1 STX_WHALE deposit-stx 120 STX",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 16,
+   "group": "P deposits (unchanged events)",
+   "label": "P2 bridge +120 STX",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 17,
+   "group": "P deposits (unchanged events)",
+   "label": "P3 deposit print unchanged: {event \"deposit-stx\", sender, amount}",
+   "passed": true,
+   "detail": "[\"(tuple (amount u120000000) (event \\\"deposit-stx\\\") (sender SP354663MXNWN2B6HKNBYD8JBNJK2ZNBZE764X1RR))\"]"
+  },
+  {
+   "n": 18,
+   "group": "P deposits (unchanged events)",
+   "label": "P4 USER deposit-ft-asset 40 JNTEST",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 19,
+   "group": "C commit-batch rules",
+   "label": "C1 target = current block (no id) -> 12",
+   "passed": true,
+   "detail": "{\"err\":\"u12\"}"
+  },
+  {
+   "n": 20,
+   "group": "C commit-batch rules",
+   "label": "C2 wrong id-header-hash -> 11",
+   "passed": true,
+   "detail": "{\"err\":\"u11\"}"
+  },
+  {
+   "n": 21,
+   "group": "C commit-batch rules",
+   "label": "C3 STRANGER -> 2",
+   "passed": true,
+   "detail": "{\"err\":\"u2\"}"
+  },
+  {
+   "n": 22,
+   "group": "C commit-batch rules",
+   "label": "C4 admin (not miner) -> 2",
+   "passed": true,
+   "detail": "{\"err\":\"u2\"}"
+  },
+  {
+   "n": 23,
+   "group": "C commit-batch rules",
+   "label": "C5 l2-from 0 -> 110",
+   "passed": true,
+   "detail": "{\"err\":\"u110\"}"
+  },
+  {
+   "n": 24,
+   "group": "C commit-batch rules",
+   "label": "C6 from > to -> 110",
+   "passed": true,
+   "detail": "{\"err\":\"u110\"}"
+  },
+  {
+   "n": 25,
+   "group": "C commit-batch rules",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645651,\"burn_height\":978682,\"coinbase_height\":264285,\"index_block_hash\":\"27352e2ee2f9578055d4fc2166cad3ce385c2e936333ffe16cc2f6b87be9bd3c\",\"burn_header_hash\":\"df4879a3d5a09497"
+  },
+  {
+   "n": 26,
+   "group": "C commit-batch rules",
+   "label": "C7 MINER commit-batch [1..5] -> ok",
+   "passed": true,
+   "detail": "{\"ok\":\"u1\"}"
+  },
+  {
+   "n": 27,
+   "group": "C commit-batch rules",
+   "label": "C8 a second batch in the same Stacks + burn block -> 1",
+   "passed": true,
+   "detail": "{\"err\":\"u1\"}"
+  },
+  {
+   "n": 28,
+   "group": "C commit-batch rules",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645652,\"burn_height\":978683,\"coinbase_height\":264286,\"index_block_hash\":\"04c8f98e6288bcb7a4084e152789c76bd97c975282a8e9d6db1f4d597d050410\",\"burn_header_hash\":\"f0d174928b15b20f"
+  },
+  {
+   "n": 29,
+   "group": "C commit-batch rules",
+   "label": "C9 overlapping range [5..9] -> 110",
+   "passed": true,
+   "detail": "{\"err\":\"u110\"}"
+  },
+  {
+   "n": 30,
+   "group": "C commit-batch rules",
+   "label": "C10 reusing a committed root -> 111",
+   "passed": true,
+   "detail": "{\"err\":\"u111\"}"
+  },
+  {
+   "n": 31,
+   "group": "C commit-batch rules",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645653,\"burn_height\":978684,\"coinbase_height\":264287,\"index_block_hash\":\"504c03058aa6cabe1d1cdcbbd7a0e1f3b7882e1284a47cefe18ea9421e855bb8\",\"burn_header_hash\":\"00d2f323cad09235"
+  },
+  {
+   "n": 32,
+   "group": "C commit-batch rules",
+   "label": "C11 gap allowed (skipped empty blocks) [20..30]",
+   "passed": true,
+   "detail": "{\"ok\":\"u2\"}"
+  },
+  {
+   "n": 33,
+   "group": "C commit-batch rules",
+   "label": "C12 get-root-range(R0) = [1,5]",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 34,
+   "group": "H heartbeat",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645654,\"burn_height\":978685,\"coinbase_height\":264288,\"index_block_hash\":\"e307fcf11694bb42a85c44b0a6c152e8b02c5165d3fd62835c86ca79e9c3a3da\",\"burn_header_hash\":\"31c39c9324ea7286"
+  },
+  {
+   "n": 35,
+   "group": "H heartbeat",
+   "label": "H1 empty batch [31..5000] with zero root -> ok",
+   "passed": true,
+   "detail": "{\"ok\":\"u3\"}"
+  },
+  {
+   "n": 36,
+   "group": "H heartbeat",
+   "label": "H2 zero root not registered",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 37,
+   "group": "H heartbeat",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645655,\"burn_height\":978686,\"coinbase_height\":264289,\"index_block_hash\":\"de90956bb50d55541b27f63c1c2103ec9b298eda7504e22d61ff21b3ea043536\",\"burn_header_hash\":\"697231ccaa707e55"
+  },
+  {
+   "n": 38,
+   "group": "H heartbeat",
+   "label": "H3 a second heartbeat with the zero root -> ok",
+   "passed": true,
+   "detail": "{\"ok\":\"u4\"}"
+  },
+  {
+   "n": 39,
+   "group": "H heartbeat",
+   "label": "H4 last-l2-to = 9000",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 40,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645656,\"burn_height\":978687,\"coinbase_height\":264290,\"index_block_hash\":\"9d2a11edf17a95db6211ba30a330ee2110a0c87ad72f80a6202d13fed8f57ae9\",\"burn_header_hash\":\"9c9275d0f4168722"
+  },
+  {
+   "n": 41,
+   "group": "W withdrawals against batch roots",
+   "label": "W1 batch [9001..9100] over 2 withdrawal blocks",
+   "passed": true,
+   "detail": "{\"ok\":\"u5\"}"
+  },
+  {
+   "n": 42,
+   "group": "W withdrawals against batch roots",
+   "label": "W2 right away -> 102",
+   "passed": true,
+   "detail": "{\"err\":\"u102\"}"
+  },
+  {
+   "n": 43,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645657,\"burn_height\":978688,\"coinbase_height\":264291,\"index_block_hash\":\"0e959c5fca86443e03505da844bfba369918f7cefa4dc9575f7589b4cffeb995\",\"burn_header_hash\":\"e180473c14753198"
+  },
+  {
+   "n": 44,
+   "group": "W withdrawals against batch roots",
+   "label": "W3 a[1] leaf -> block A -> batch root -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 45,
+   "group": "W withdrawals against batch roots",
+   "label": "W4 USER +2 STX",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 46,
+   "group": "W withdrawals against batch roots",
+   "label": "W5 replay -> 9",
+   "passed": true,
+   "detail": "{\"err\":\"u9\"}"
+  },
+  {
+   "n": 47,
+   "group": "W withdrawals against batch roots",
+   "label": "W6 a[2] (odd-row duplicate path) -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 48,
+   "group": "W withdrawals against batch roots",
+   "label": "W7 block B STX leaf -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 49,
+   "group": "W withdrawals against batch roots",
+   "label": "W8 block B FT leaf -> ok",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 50,
+   "group": "W withdrawals against batch roots",
+   "label": "W9 RCPT holds 4 JNTEST",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 51,
+   "group": "W withdrawals against batch roots",
+   "label": "W10 wrong sibling side -> 7",
+   "passed": true,
+   "detail": "{\"err\":\"u7\"}"
+  },
+  {
+   "n": 52,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645663,\"burn_height\":978694,\"coinbase_height\":264297,\"index_block_hash\":\"a8947c4a50934e29a27d7b63eb66cfbb280b921415332578dc68484e6f557b72\",\"burn_header_hash\":\"1571ff9f1ee88739"
+  },
+  {
+   "n": 53,
+   "group": "W withdrawals against batch roots",
+   "label": "W11 batch [9101..9200] whose tree holds a height-9500 leaf",
+   "passed": true,
+   "detail": "{\"ok\":\"u6\"}"
+  },
+  {
+   "n": 54,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645664,\"burn_height\":978695,\"coinbase_height\":264298,\"index_block_hash\":\"48ed8129ce047d787e3dc46696aa94267d7f43097debd0f0a71048b7e231b4fb\",\"burn_header_hash\":\"2d3043ca76266d4e"
+  },
+  {
+   "n": 55,
+   "group": "W withdrawals against batch roots",
+   "label": "W12 leaf height outside its batch range -> 112",
+   "passed": true,
+   "detail": "{\"err\":\"u112\"}"
+  },
+  {
+   "n": 56,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645670,\"burn_height\":978701,\"coinbase_height\":264304,\"index_block_hash\":\"a0c9898d792962adf91b12b834e1d916c2194ed403fa8a048a2120d41e90750a\",\"burn_header_hash\":\"cdbf656cabf4869b"
+  },
+  {
+   "n": 57,
+   "group": "W withdrawals against batch roots",
+   "label": "W13 batch with a 50 STX withdrawal",
+   "passed": true,
+   "detail": "{\"ok\":\"u7\"}"
+  },
+  {
+   "n": 58,
+   "group": "W withdrawals against batch roots",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645671,\"burn_height\":978702,\"coinbase_height\":264305,\"index_block_hash\":\"0b3d15212cf83a5de5812b918a7d8a4eddb963ea52988cef7a831bf4ea683da2\",\"burn_header_hash\":\"ca78409bba2cf5ff"
+  },
+  {
+   "n": 59,
+   "group": "W withdrawals against batch roots",
+   "label": "W14 over the daily cap -> 104",
+   "passed": true,
+   "detail": "{\"err\":\"u104\"}"
+  },
+  {
+   "n": 60,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645677,\"burn_height\":978708,\"coinbase_height\":264311,\"index_block_hash\":\"ce40fc432bd5e3398c44c2057cb002f9388160126c80d45f8de25df357d9ef41\",\"burn_header_hash\":\"60ff52b24286e420"
+  },
+  {
+   "n": 61,
+   "group": "X pause, revoke, rewind",
+   "label": "X1 bad batch [9301..9400]",
+   "passed": true,
+   "detail": "{\"ok\":\"u8\"}"
+  },
+  {
+   "n": 62,
+   "group": "X pause, revoke, rewind",
+   "label": "X2 GUARDIAN pause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 63,
+   "group": "X pause, revoke, rewind",
+   "label": "X3 paused: deposit -> 100",
+   "passed": true,
+   "detail": "{\"err\":\"u100\"}"
+  },
+  {
+   "n": 64,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645678,\"burn_height\":978709,\"coinbase_height\":264312,\"index_block_hash\":\"4831460bc9fdca4e891baef929bd04809120bca3c4a7a740fbf2c3007f4eb05b\",\"burn_header_hash\":\"e827a29be333e3ea"
+  },
+  {
+   "n": 65,
+   "group": "X pause, revoke, rewind",
+   "label": "X4 paused: commit-batch heartbeat still works",
+   "passed": true,
+   "detail": "{\"ok\":\"u9\"}"
+  },
+  {
+   "n": 66,
+   "group": "X pause, revoke, rewind",
+   "label": "X5 GUARDIAN revoke -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 67,
+   "group": "X pause, revoke, rewind",
+   "label": "X6 admin revoke rBad",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 68,
+   "group": "X pause, revoke, rewind",
+   "label": "X7 GUARDIAN rewind-l2 -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 69,
+   "group": "X pause, revoke, rewind",
+   "label": "X8 admin rewind-l2 9300",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 70,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645679,\"burn_height\":978710,\"coinbase_height\":264313,\"index_block_hash\":\"36aeceff98e6273f94d37b0c29ae6dd64b2e74108267243886c11d53f46070c9\",\"burn_header_hash\":\"0e8b41bfd494cf75"
+  },
+  {
+   "n": 71,
+   "group": "X pause, revoke, rewind",
+   "label": "X9 re-commit the revoked root for the rewound range -> 111",
+   "passed": true,
+   "detail": "{\"err\":\"u111\"}"
+  },
+  {
+   "n": 72,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645680,\"burn_height\":978711,\"coinbase_height\":264314,\"index_block_hash\":\"bdc4c6f86a9a8370836b3fbe72ee8d0f52ed8f40fd9eefb090919af21f0d0d47\",\"burn_header_hash\":\"28de759025a1d27b"
+  },
+  {
+   "n": 73,
+   "group": "X pause, revoke, rewind",
+   "label": "X10 corrected batch [9301..9500]",
+   "passed": true,
+   "detail": "{\"ok\":\"u10\"}"
+  },
+  {
+   "n": 74,
+   "group": "X pause, revoke, rewind",
+   "label": "X11 propose-unpause",
+   "passed": true,
+   "detail": "{\"ok\":\"u978723\"}"
+  },
+  {
+   "n": 75,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 12 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645681,\"burn_height\":978712,\"coinbase_height\":264315,\"index_block_hash\":\"7543c059f88b033b44c4bd82445401a6d2ba5a4818f1e8687c7fbe122178a1e7\",\"burn_header_hash\":\"bb035e975124a84c"
+  },
+  {
+   "n": 76,
+   "group": "X pause, revoke, rewind",
+   "label": "X12 unpause after 12",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 77,
+   "group": "X pause, revoke, rewind",
+   "label": "advance 6 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645693,\"burn_height\":978724,\"coinbase_height\":264327,\"index_block_hash\":\"90b84ed3e6b67f59382dfa1149d437506b5931f2192ce47ae45026371507a4af\",\"burn_header_hash\":\"441ffec8a0308dd4"
+  },
+  {
+   "n": 78,
+   "group": "X pause, revoke, rewind",
+   "label": "X13 revoked root never pays -> 8",
+   "passed": true,
+   "detail": "{\"err\":\"u8\"}"
+  },
+  {
+   "n": 79,
+   "group": "X pause, revoke, rewind",
+   "label": "X14 corrected root pays",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 80,
+   "group": "M two-step admin",
+   "label": "M1 update-admin(NEW_ADMIN) proposes",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 81,
+   "group": "M two-step admin",
+   "label": "M2 STRANGER accept -> 109",
+   "passed": true,
+   "detail": "{\"err\":\"u109\"}"
+  },
+  {
+   "n": 82,
+   "group": "M two-step admin",
+   "label": "M3 NEW_ADMIN accepts",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 83,
+   "group": "M two-step admin",
+   "label": "M4 old admin set-guardian -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 84,
+   "group": "M two-step admin",
+   "label": "M5 hand back",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 85,
+   "group": "M two-step admin",
+   "label": "M6 deployer accepts",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 86,
+   "group": "N no admin path to the escrow (except the fenced sweep)",
+   "label": "N1 set-daily-cap huge",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 87,
+   "group": "N no admin path to the escrow (except the fenced sweep)",
+   "label": "N2 set-challenge-blocks 3",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 88,
+   "group": "N no admin path to the escrow (except the fenced sweep)",
+   "label": "N3 pause",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 89,
+   "group": "N no admin path to the escrow (except the fenced sweep)",
+   "label": "N4 revoke a random root",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 90,
+   "group": "N no admin path to the escrow (except the fenced sweep)",
+   "label": "N5 escrow untouched",
+   "passed": true,
+   "detail": "[\"u110000000\",\"u36000000\",{\"stx\":\"u110000000\",\"tk\":\"u36000000\"}]"
+  },
+  {
+   "n": 91,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S1 STRANGER propose-sweep -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 92,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S2 GUARDIAN propose-sweep -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 93,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S3 admin propose-sweep(RESCUE) while paused",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 94,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S4 execute right away -> 114",
+   "passed": true,
+   "detail": "{\"err\":\"u114\"}"
+  },
+  {
+   "n": 95,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "advance 143 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645699,\"burn_height\":978730,\"coinbase_height\":264333,\"index_block_hash\":\"422e1041196ac1a632a76a5a04d2e1369d139bd6e84fa6305621332c6e3e7c00\",\"burn_header_hash\":\"b7ba3451b5d9ac2f"
+  },
+  {
+   "n": 96,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S5 after 143 burn blocks -> 114",
+   "passed": true,
+   "detail": "{\"err\":\"u114\"}"
+  },
+  {
+   "n": 97,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "advance 1 burn blocks",
+   "passed": true,
+   "detail": "{\"Ok\":[{\"stacks_height\":9645842,\"burn_height\":978873,\"coinbase_height\":264476,\"index_block_hash\":\"2892dd0936cbd92f1be5872f0b137520324471c0a072b37595ef88195bca16a7\",\"burn_header_hash\":\"0562b898468dd9b0"
+  },
+  {
+   "n": 98,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S6 sweep-ft before the STX step -> 114",
+   "passed": true,
+   "detail": "{\"err\":\"u114\"}"
+  },
+  {
+   "n": 99,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S7 GUARDIAN execute -> 17",
+   "passed": true,
+   "detail": "{\"err\":\"u17\"}"
+  },
+  {
+   "n": 100,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S8 admin execute-sweep after 144 -> all STX",
+   "passed": true,
+   "detail": "{\"ok\":\"u110000000\"}"
+  },
+  {
+   "n": 101,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S9 RESCUE received the whole STX escrow; bridge 0",
+   "passed": true,
+   "detail": "[\"u110000000\",\"u0\"]"
+  },
+  {
+   "n": 102,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S10 sweep-ft(test token) -> all of it",
+   "passed": true,
+   "detail": "{\"ok\":\"u36000000\"}"
+  },
+  {
+   "n": 103,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S11 RESCUE holds the FT escrow",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "n": 104,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S12 cancel-sweep",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 105,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S13 renounce-sweep (one-way)",
+   "passed": true,
+   "detail": "{\"ok\":true}"
+  },
+  {
+   "n": 106,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S14 after renounce: propose -> 113",
+   "passed": true,
+   "detail": "{\"err\":\"u113\"}"
+  },
+  {
+   "n": 107,
+   "group": "S dust-phase sweep (self-destructing)",
+   "label": "S15 get-sweep-state: closed, renounced",
+   "passed": true,
+   "detail": ""
+  }
+ ]
+}

@@ -129,6 +129,8 @@
 (define-data-var last-l2-to uint u0)
 (define-data-var batch-count uint u0)
 (define-constant EMPTY_ROOT 0x0000000000000000000000000000000000000000000000000000000000000000)
+;; one batch per Bitcoin burn block (Stacks tenure)
+(define-map burn-commits uint bool)
 ;; batch root -> its committed L2 range (only non-empty roots)
 (define-map root-range (buff 32) { l2-from: uint, l2-to: uint })
 ;; batch id -> what was committed
@@ -270,7 +272,8 @@
 ;; JUICE batch: commit an L2 block range [l2-from, l2-to] with one batch root.
 ;; `l2-tip` is the hash of L2 block `l2-to`. `target-chain-tip` /
 ;; `target-chain-height` are a PAST Stacks block and its id-header-hash (as in
-;; Hiro's commit-block). One commit per Stacks block, miner only. Commits stay
+;; Hiro's commit-block). One commit per Stacks block AND per Bitcoin burn block
+;; (Stacks tenure), miner only. Commits stay
 ;; allowed while paused, so the sequencer keeps L1 in step; pause only stops
 ;; money moving.
 (define-public (commit-batch
@@ -287,6 +290,8 @@
         )
         (try! (can-commit-block? l1-block-height target-chain-tip target-chain-height))
         (asserts! (and (>= l2-from u1) (<= l2-from l2-to) (> l2-from (var-get last-l2-to))) (err ERR_BAD_RANGE))
+        ;; at most one batch per Bitcoin burn block (Stacks tenure)
+        (asserts! (map-insert burn-commits burn-block-height true) (err ERR_BLOCK_ALREADY_COMMITTED))
         (map-set block-commits l1-block-height l2-tip)
         (if (is-eq batch-root EMPTY_ROOT)
             true

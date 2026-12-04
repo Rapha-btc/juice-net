@@ -76,8 +76,9 @@ function stxLeaf(amount: number, recipient: string, id: number, height: number):
   return (ro("leaf-hash-withdraw-stx", [Cl.uint(amount), Cl.principal(recipient), Cl.uint(id), Cl.uint(height)]) as any).value;
 }
 
-/** commit-batch at the current Stacks block, as `sender`. */
-function commit(from: number, to: number, root: string, sender = deployer) {
+/** commit-batch in a fresh Bitcoin burn block (one batch per tenure), as `sender`. */
+function commit(from: number, to: number, root: string, sender = deployer, newBurnBlock = true) {
+  if (newBurnBlock) simnet.mineEmptyBurnBlocks(1);
   const t = simnet.blockHeight - 1;
   const tip = (simnet.callReadOnlyFn("mock-token", "id-at", [Cl.uint(t)], deployer).result as any).value;
   return call(
@@ -138,6 +139,12 @@ describe("juice-net-bridge-v2: commit-batch", () => {
     ]);
     expect(block[0].result).toBeOk(Cl.uint(1));
     expectErr(block[1].result, ERR.ALREADY_COMMITTED);
+  });
+
+  it("one commit per Bitcoin burn block (Stacks tenure)", () => {
+    expect(commit(1, 5, "41".repeat(32))).toBeOk(Cl.uint(1));
+    expectErr(commit(6, 9, "42".repeat(32), deployer, false), ERR.ALREADY_COMMITTED);
+    expect(commit(6, 9, "42".repeat(32))).toBeOk(Cl.uint(2));
   });
 
   it("heartbeat: an empty batch anchors the tip but registers no root", () => {
