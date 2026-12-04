@@ -6,7 +6,12 @@ This brief has everything public needed to build and run it. It contains no keys
 
 ## What's live (public)
 
-> **Dry run.** This bridge is a dry-run deployment: a new bridge will be deployed later and replace it, with new coordinates. The design below stays the same.
+> **Dry run → new bridge.** The bridge below (`juice-net-subnet`) was a dry run. It's being replaced by **`SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-bridge-v2`** (same deployer, chavita.btc; not deployed yet, branch `feat/batch-settlement`). The v2 changes:
+> - **Batched settlement:** one `commit-batch` covers a range of L2 blocks. It's posted only when the range has withdrawals, plus a heartbeat every 6 h, so L2 speed never depends on L1 posting.
+> - **Proofs:** withdrawals prove against the batch root.
+> - **Temporary sweep:** an admin emergency sweep, fenced: only while paused, 144 burn blocks after it's proposed, cancellable, and it self-expires after about 60 days or on `renounce-sweep`.
+>
+> This section will be updated with the deploy height, source hash and proof format once v2 is live. The validator design below stays the same: follow L1 + L2, compare roots, pause on mismatch.
 
 | | |
 |---|---|
