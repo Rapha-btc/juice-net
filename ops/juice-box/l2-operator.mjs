@@ -54,16 +54,33 @@ if (cmd === 'address') {
   const r = await broadcastTransaction({ transaction: tx, network: L1_NET });
   console.log(JSON.stringify({ l1_txid: r.txid ?? null, error: r.error ?? null, reason: r.reason ?? null }));
 } else if (cmd === 'deploy') {
+  // The operator key is the L2 miner: every block opens with its coinbase and
+  // the next block is already staged, so the account nonce N and N+1 both go
+  // to coinbases. Sign at N+2 (MINER_NONCE_OFFSET), then wait; if a slot slipped
+  // in between and the nonce got taken, re-sign at the new N+2 (max 5 tries).
   const [file, name, fee] = args;
   if (!file || !name) throw new Error('deploy <file.clar> <name> [fee]');
-  const { nonce } = await account(L2);
-  const tx = await makeContractDeploy({
-    contractName: name, codeBody: fs.readFileSync(file, 'utf8'),
-    clarityVersion: 2, senderKey: KEY, network: L2_NET, nonce, fee: BigInt(fee ?? 10_000),
-    postConditionMode: PostConditionMode.Deny,
-  });
-  const r = await broadcastTransaction({ transaction: tx, network: L2_NET });
-  console.log(JSON.stringify({ contract: `${ADDR}.${name}`, l2_txid: r.txid ?? null, error: r.error ?? null, reason: r.reason ?? null }));
+  const offset = BigInt(process.env.MINER_NONCE_OFFSET ?? 2);
+  const deployed = async () => (await fetch(`${L2}/v2/contracts/interface/${ADDR}/${name}`)).ok;
+  if (await deployed()) { console.log(JSON.stringify({ contract: `${ADDR}.${name}`, already: true })); process.exit(0); }
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const n = (await account(L2)).nonce + offset;
+    const tx = await makeContractDeploy({
+      contractName: name, codeBody: fs.readFileSync(file, 'utf8'),
+      clarityVersion: 2, senderKey: KEY, network: L2_NET, nonce: n, fee: BigInt(fee ?? 10_000),
+      postConditionMode: PostConditionMode.Deny,
+    });
+    const r = await broadcastTransaction({ transaction: tx, network: L2_NET });
+    console.log(JSON.stringify({ attempt, nonce: n.toString(), l2_txid: r.txid ?? null, error: r.error ?? null, reason: r.reason ?? null }));
+    // landed, or its nonce passed (taken by a coinbase): then retry
+    for (let i = 0; i < 60; i++) {
+      await new Promise((res) => setTimeout(res, 1000));
+      if (await deployed()) { console.log(JSON.stringify({ contract: `${ADDR}.${name}`, deployed: true, attempt })); process.exit(0); }
+      if ((await account(L2)).nonce > n) break;
+    }
+  }
+  console.log(JSON.stringify({ contract: `${ADDR}.${name}`, deployed: false }));
+  process.exit(1);
 } else {
   console.error('commands: address | balance | deposit-l1 <ustx> | deploy <file.clar> <name> [fee]');
   process.exit(2);

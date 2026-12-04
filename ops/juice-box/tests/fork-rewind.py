@@ -67,13 +67,25 @@ def deposit_event(amount, to=USER):
 def post(token, body):
     r = urllib.request.Request(OBS + '/new_block', data=json.dumps(body).encode(), method='POST',
                                headers={'content-type': 'application/json', 'authorization': 'Bearer ' + token})
-    try:
-        return urllib.request.urlopen(r, timeout=10).status
-    except urllib.error.HTTPError as e:
-        return e.code  # 409 = observer refused (e.g. sequencer halted)
+    for attempt in range(3):
+        try:
+            return urllib.request.urlopen(r, timeout=10).status
+        except urllib.error.HTTPError as e:
+            return e.code  # 409 = observer refused (e.g. sequencer halted)
+        except (urllib.error.URLError, ConnectionError, OSError):
+            time.sleep(1)  # busy node dropped the socket: retry (the feed is idempotent)
+    return 0
 
 def get(path):
-    return json.loads(urllib.request.urlopen(RPC + path, timeout=5).read())
+    for attempt in range(3):
+        try:
+            return json.loads(urllib.request.urlopen(RPC + path, timeout=5).read())
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError, OSError):
+            if attempt == 2:
+                raise
+            time.sleep(1)
 
 def balance(who=USER):
     return int(get(f'/v2/accounts/{who}?proof=0')['balance'], 16)
@@ -101,6 +113,7 @@ def run(rewind):
     tok = secrets.token_hex(16)
     open(f'{d}/observer-token', 'w').write(tok)
     seed = secrets.token_hex(32)
+    mining_key = secrets.token_hex(32) + '01'  # L2 miner: signs blocks and every coinbase
     open(f'{d}/node.toml', 'w').write(f'''[node]
 working_dir = "{d}/data"
 rpc_bind = "127.0.0.1:30443"
@@ -109,7 +122,7 @@ data_url = "http://127.0.0.1:30443"
 p2p_address = "127.0.0.1:30444"
 seed = "{seed}"
 local_peer_seed = "{seed}"
-mining_key = "{secrets.token_hex(32)}01"
+mining_key = "{mining_key}"
 miner = true
 mine_microblocks = false
 wait_time_for_microblocks = 0
@@ -146,7 +159,8 @@ subsequent_attempt_time_ms = 100
         time.sleep(7)  # idle past one heartbeat so the loop is in skip mode
         key = secrets.token_hex(32) + '01'
         signer = node_helper('address', key)
-        post(tok, block(START + 3, 0xA0, 0xA0, [deposit_event(2_000_000, signer)]))
+        miner = node_helper('address', mining_key)
+        post(tok, block(START + 3, 0xA0, 0xA0, [deposit_event(2_000_000, signer), deposit_event(2_000_000, miner)]))
         post(tok, block(START + 4, 0xA0, 0xA0))
         check(f'[{tag}] sender funded', wait(lambda: balance(signer) == 2_000_000, 60))
         time.sleep(7)
@@ -156,6 +170,25 @@ subsequent_attempt_time_ms = 100
         t0 = time.time(); urllib.request.urlopen(r, timeout=10).read()
         landed = wait(lambda: balance() == 5_001_000, 30, 0.1)
         check(f'[{tag}] idle -> tx lands promptly', landed and time.time() - t0 < 5, f'{time.time() - t0:.1f} s')
+        # The miner's own txs (token deploys, fee sweep): every block opens with
+        # its coinbase and the next block is already staged, so nonce N+1 is
+        # taken by the coinbase after it; the free nonce is N+2.
+        recip = node_helper('address', secrets.token_hex(32) + '01')
+        def miner_send(amount, offset):
+            n = get(f'/v2/accounts/{miner}?proof=0')['nonce']
+            raw = node_helper('transfer', mining_key, recip, str(amount), str(n + offset))
+            r = urllib.request.Request(RPC + '/v2/transactions', data=bytes.fromhex(raw), method='POST',
+                                       headers={'content-type': 'application/octet-stream'})
+            urllib.request.urlopen(r, timeout=10).read()
+        time.sleep(7)
+        miner_send(111, 1)
+        check(f'[{tag}] miner tx at nonce+1 is taken by a coinbase (root cause)',
+              not wait(lambda: balance(recip) > 0, 8, 0.2), f'recip={balance(recip)}')
+        time.sleep(7)
+        t0 = time.time(); miner_send(222, 2)
+        landed = wait(lambda: balance(recip) == 222, 30, 0.1)
+        check(f'[{tag}] miner tx at nonce+2 lands promptly', landed and time.time() - t0 < 5,
+              f'{time.time() - t0:.1f} s recip={balance(recip)}')
         # skip-empty: idle 12 s with a 5 s heartbeat -> ~2-3 blocks, not ~24
         time.sleep(3)
         h0 = l2_height(); time.sleep(12); grown = l2_height() - h0

@@ -598,9 +598,23 @@ fn l2_key() -> Option<StacksPrivateKey> {
     StacksPrivateKey::from_hex(k.trim()).ok()
 }
 
-/// L2 withdraw of the producer's fees. The producer's coinbase takes the
-/// account nonce in every 500 ms block, so the withdraw uses nonce + 1 (the
-/// slot right after the next coinbase); a miss is simply retried.
+/// Nonce for a tx signed by the L2 miner (producer) key itself.
+///
+/// Every L2 block starts with the miner's coinbase, which takes the account
+/// nonce. At the tip the miner's nonce is N, and the next block is normally
+/// already assembled and staged with coinbase N. The block after it opens with
+/// coinbase N + 1, so N + 1 is never free for a mempool tx: the miner's own tx
+/// must use N + 2 (it lands right after that coinbase, ~1 s later: its
+/// admission makes the sequencer produce the staged slot, then the block that
+/// carries it). If no block is staged yet, N + 2 still lands one block later.
+/// Only a slot produced between the nonce read and the admission can make it
+/// stale; callers retry.
+pub fn miner_tx_nonce(account_nonce: u64) -> u64 {
+    account_nonce + 2
+}
+
+/// L2 withdraw of the producer's fees, signed by the producer (miner) key at
+/// `miner_tx_nonce`; a miss is simply retried.
 fn fee_sweep_tick(shared: &Arc<Mutex<Store>>, config: &Config, client: &reqwest::blocking::Client, l2: &str) -> Result<()> {
     let sk = match l2_key() {
         Some(k) => k,
@@ -642,7 +656,7 @@ fn fee_sweep_tick(shared: &Arc<Mutex<Store>>, config: &Config, client: &reqwest:
     let builder = DirectCommitter { config: cfg };
     let producer_p = PrincipalData::parse(&producer).map_err(|e| e.to_string())?;
     let tx = builder
-        .make_bridge_call(&sk, nonce + 1, l2_fee as u64, "stx-withdraw?", vec![Value::UInt(amount), Value::Principal(producer_p)])
+        .make_bridge_call(&sk, miner_tx_nonce(nonce), l2_fee as u64, "stx-withdraw?", vec![Value::UInt(amount), Value::Principal(producer_p)])
         .map_err(|e| format!("{:?}", e))?;
     {
         let s = shared.lock().unwrap();
@@ -753,6 +767,18 @@ mod tests {
         assert_eq!(cap_check(Some(10), 5, 6), Cap::Exceeded);
         assert_eq!(cap_check(Some(10), u128::MAX, 1), Cap::Exceeded);
     }
+    #[test]
+    fn miner_tx_skips_staged_and_next_coinbase() {
+        // tip nonce N: staged block's coinbase = N, next block's coinbase = N + 1
+        let n = 20732;
+        let staged_coinbase = n;
+        let next_coinbase = n + 1;
+        let t = miner_tx_nonce(n);
+        assert!(t != staged_coinbase && t != next_coinbase);
+        // and it is exactly the first nonce after the next coinbase (no gap)
+        assert_eq!(t, next_coinbase + 1);
+    }
+
     #[test]
     fn outbox_done_only_after_nonce_passed() {
         assert_eq!(decide_outbox(7, 7, true), None); // still ours in flight
