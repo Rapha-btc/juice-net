@@ -248,16 +248,37 @@ impl MockController {
     ///
     /// Returns the index of the block created.
     pub fn next_block(&mut self, specify_parent: Option<u64>) -> u64 {
+        self.next_block_inner(specify_parent, true)
+    }
+
+    /// Local sequencer only: an empty virtual slot (no L2 commitment), used to
+    /// extend a rewound slot fork past the orphaned tip so the burnchain
+    /// indexer reorgs to it.
+    pub fn next_empty_slot(&mut self) -> u64 {
+        self.next_block_inner(None, false)
+    }
+
+    fn next_block_inner(&mut self, specify_parent: Option<u64>, with_commit: bool) -> u64 {
+        if crate::local_sequencer::enabled() {
+            // The journal is the authority on the slot chain (a rewind may have
+            // truncated it): always continue right after its last slot.
+            let last = crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .last_slot()
+                .expect("Journal read failed");
+            *self.next_burn_block.lock().unwrap() = last + 1;
+        }
         let mut acquired_next_burn_block = self.next_burn_block.lock().unwrap(); // acquire the lock on "next burn block"
         let this_burn_block = *acquired_next_burn_block; // const view on the index of the block we are adding now
         let mut next_commit_and_withdrawal_root =
             self.next_commit_and_withdrawal_root.lock().unwrap();
 
-        let durable = if crate::local_sequencer::enabled() {
+        let durable = if crate::local_sequencer::enabled() && with_commit {
             crate::local_sequencer::state()
                 .lock()
                 .unwrap()
-                .staged()
+                .take_staged()
                 .expect("Journal read failed")
         } else {
             None
@@ -313,8 +334,17 @@ impl MockController {
             Some(parent) => parent,
             None => this_burn_block - 1,
         };
-        let parent_index_block_hash =
-            { StacksBlockId(make_mock_byte_string(effective_parent.try_into().unwrap())) };
+        let parent_index_block_hash = if crate::local_sequencer::enabled() && effective_parent > 0 {
+            // The parent is the journal's slot (possibly an older generation).
+            crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .slot(effective_parent)
+                .expect("Parent slot missing from journal")
+                .index_block_hash
+        } else {
+            StacksBlockId(make_mock_byte_string(effective_parent.try_into().unwrap()))
+        };
 
         let parent_result = self.burn_block_to_height.get(&effective_parent);
         let parent_block_height = if crate::local_sequencer::enabled() {
@@ -331,8 +361,16 @@ impl MockController {
         };
         let block_height = parent_block_height + 1;
 
-        let index_block_hash =
-            StacksBlockId(make_mock_byte_string(this_burn_block.try_into().unwrap()));
+        let index_block_hash = if crate::local_sequencer::enabled() {
+            let generation = crate::local_sequencer::state()
+                .lock()
+                .unwrap()
+                .slot_generation()
+                .expect("Journal read failed");
+            crate::local_sequencer::store::slot_hash(generation, this_burn_block)
+        } else {
+            StacksBlockId(make_mock_byte_string(this_burn_block.try_into().unwrap()))
+        };
 
         let events: Vec<_> = tx_event.into_iter().collect();
         let new_block = NewBlock {

@@ -565,6 +565,8 @@ pub fn claim_tick(
             kind: "claim".into(),
             claim: Some(c.key.clone()),
             leaf: Some(format!("0x{}", leaf.serialize_to_hex().unwrap_or_default())),
+            target_height: None,
+            target_hash: None,
         };
         let s = shared.lock().unwrap();
         s.healthy()?;

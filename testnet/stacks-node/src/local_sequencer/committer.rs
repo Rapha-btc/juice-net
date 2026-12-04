@@ -41,6 +41,74 @@ pub struct Outbox {
     pub claim: Option<String>,
     #[serde(default)]
     pub leaf: Option<String>,
+    /// The Stacks block a batch targets (id-header-hash at that height).
+    /// Absent in outboxes written before reorg safety, and for claims.
+    #[serde(default)]
+    pub target_height: Option<u64>,
+    #[serde(default)]
+    pub target_hash: Option<String>,
+}
+
+/// What to do with a signed, unconfirmed batch in the outbox.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutboxAction {
+    /// Still pending: (re)broadcast the identical signed bytes.
+    Rebroadcast,
+    /// The bridge already holds this range: wait for the receipt at depth.
+    Landed,
+    /// Our nonce was consumed but the bridge never recorded the range (the tx
+    /// aborted, e.g. its target block was orphaned): post a fresh batch.
+    Dropped,
+    /// Not mined yet, but its target block is no longer canonical, so it can
+    /// only abort: replace it (same nonce, higher fee, current target).
+    Replace,
+}
+
+/// Pure decision for the outbox, from L1 facts. `account_nonce` is the next
+/// nonce of the committer account at the L1 tip; `bridge_last_l2_to` is the
+/// bridge's `last-l2-to`; `target_canonical` is None when unknown.
+pub fn outbox_action(
+    outbox_nonce: u64,
+    batch_l2_to: u64,
+    account_nonce: u64,
+    bridge_last_l2_to: u64,
+    target_canonical: Option<bool>,
+) -> OutboxAction {
+    if bridge_last_l2_to >= batch_l2_to {
+        OutboxAction::Landed
+    } else if account_nonce > outbox_nonce {
+        OutboxAction::Dropped
+    } else if target_canonical == Some(false) {
+        OutboxAction::Replace
+    } else {
+        OutboxAction::Rebroadcast
+    }
+}
+
+/// The bridge's `last-l2-to` from `get-juice-config`, via the configured L1 RPC.
+fn bridge_last_l2_to(client: &reqwest::blocking::Client, l1: &str, bridge: &str) -> Result<u64> {
+    let (address, name) = bridge.split_once('.').ok_or("Bad bridge principal")?;
+    let r: serde_json::Value = client
+        .post(format!(
+            "{}/v2/contracts/call-read/{}/{}/get-juice-config",
+            l1, address, name
+        ))
+        .json(&serde_json::json!({ "sender": address, "arguments": [] }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    if r.get("okay").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("get-juice-config read failed".into());
+    }
+    let hex = r.get("result").and_then(|v| v.as_str()).ok_or("No result")?;
+    let v = stacks::vm::Value::try_deserialize_hex_untyped(hex)?;
+    match v {
+        stacks::vm::Value::Tuple(t) => match t.data_map.get("last-l2-to") {
+            Some(stacks::vm::Value::UInt(n)) => Ok(u64::try_from(*n)?),
+            _ => Err("get-juice-config has no last-l2-to".into()),
+        },
+        _ => Err("get-juice-config is not a tuple".into()),
+    }
 }
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or(default.into())
@@ -155,18 +223,81 @@ fn tick(
     let pending = if let Some(old) = old {
         let p: Outbox = serde_json::from_str(&old)?;
         if p.kind == "claim" {
+            // Claims: spent -> claimed, nonce consumed without paying -> retry
+            // later (also covers a claim aborted because its batch was orphaned),
+            // else rebroadcast identical bytes.
             let miner = l1_addr_from_signer(mainnet, signer).to_string();
             match claimer::check_claim_outbox(shared, config, client, l1, &miner, &p)? {
                 claimer::OutboxCheck::Done => return Ok(()),
                 claimer::OutboxCheck::Rebroadcast => p,
             }
         } else {
+        let (batch_l2_to, target_canonical) = {
             let s = shared.lock().unwrap();
             if s.batch_confirmed(p.batch_id)? {
                 s.db.execute("DELETE FROM outbox WHERE id=1", [])?;
                 return Ok(());
             }
-            p
+            let l2_to: u64 =
+                s.db.query_row("SELECT l2_to FROM batches WHERE id=?1", [p.batch_id], |r| r.get(0))?;
+            let canonical = match (p.target_height, &p.target_hash) {
+                (Some(h), Some(hash)) => {
+                    let stored: Option<String> = s
+                        .db
+                        .query_row("SELECT hash FROM l1 WHERE height=?1", [h], |r| r.get(0))
+                        .optional()?;
+                    // Unknown when the journal no longer holds that height.
+                    stored.map(|x| &x == hash)
+                }
+                _ => None,
+            };
+            (l2_to, canonical)
+        };
+        let address = l1_addr_from_signer(mainnet, signer);
+        let account: serde_json::Value = client
+            .get(format!("{}/v2/accounts/{}?proof=0", l1, address))
+            .send()?
+            .error_for_status()?
+            .json()?;
+        let account_nonce = account
+            .get("nonce")
+            .and_then(|v| v.as_u64())
+            .ok_or("Missing account nonce")?;
+        let landed_to = bridge_last_l2_to(
+            client,
+            l1,
+            &config.burnchain.contract_identifier.to_string(),
+        )?;
+        match outbox_action(p.nonce, batch_l2_to, account_nonce, landed_to, target_canonical) {
+            OutboxAction::Rebroadcast => p,
+            OutboxAction::Landed => return Ok(()),
+            action => {
+                let s = shared.lock().unwrap();
+                let dbtx = s.db.unchecked_transaction()?;
+                dbtx.execute("UPDATE batches SET status=2 WHERE id=?1 AND confirmed=0", [p.batch_id])?;
+                dbtx.execute("DELETE FROM outbox WHERE id=1", [])?;
+                if action == OutboxAction::Replace {
+                    // Same nonce must be replaced by a strictly higher fee.
+                    dbtx.execute(
+                        "INSERT OR REPLACE INTO meta VALUES ('rbf_min_fee',?1)",
+                        [(p.fee + p.fee / 4 + 1).to_string()],
+                    )?;
+                }
+                dbtx.commit()?;
+                super::store::alert(&format!(
+                    "batch {} ({:?}) for L2 up to {}: {}; reposting against the current L1 target",
+                    p.batch_id,
+                    action,
+                    batch_l2_to,
+                    if action == OutboxAction::Dropped {
+                        "nonce consumed without the bridge recording the range"
+                    } else {
+                        "its target Stacks block was orphaned before it was mined"
+                    }
+                ));
+                return Ok(());
+            }
+        }
         }
     } else {
         match build_batch(shared, config, client, l1, l2, signer, mainnet, cadence)? {
@@ -305,7 +436,11 @@ fn build_batch(
                     .and_then(|v| v.get("fee"))
                     .and_then(|v| v.as_u64())
             });
-        let fee = minimum.max(estimated.unwrap_or(minimum));
+        let rbf_min = {
+            let s = shared.lock().unwrap();
+            s.meta_u64("rbf_min_fee", 0)?
+        };
+        let fee = minimum.max(estimated.unwrap_or(minimum)).max(rbf_min);
         if fee > maximum {
             return Err("L1 fee estimate exceeds configured cap".into());
         }
@@ -335,7 +470,10 @@ fn build_batch(
             kind: "batch".into(),
             claim: None,
             leaf: None,
+            target_height: Some(released),
+            target_hash: Some(target_hash.clone()),
         };
+        dbtx.execute("DELETE FROM meta WHERE k='rbf_min_fee'", [])?;
         dbtx.execute(
             "INSERT INTO outbox VALUES (1,?1)",
             [serde_json::to_string(&p)?],
@@ -481,6 +619,21 @@ mod tests {
     use std::io::{Read, Write};
     use std::sync::Mutex;
     #[test]
+    fn dropped_batch_is_reposted_once_and_a_live_one_never() {
+        use super::OutboxAction::*;
+        // Still pending, target fine: rebroadcast identical bytes.
+        assert_eq!(outbox_action(5, 10, 5, 0, Some(true)), Rebroadcast);
+        assert_eq!(outbox_action(5, 10, 5, 0, None), Rebroadcast);
+        // The bridge holds the range (alive, even if its receipt isn't at depth
+        // yet, or our nonce view lags): never repost.
+        assert_eq!(outbox_action(5, 10, 6, 10, Some(false)), Landed);
+        assert_eq!(outbox_action(5, 10, 5, 12, None), Landed);
+        // Nonce consumed but the bridge never recorded it: aborted -> repost.
+        assert_eq!(outbox_action(5, 10, 6, 0, Some(true)), Dropped);
+        // Not mined, target orphaned by a reorg: replace (same nonce, higher fee).
+        assert_eq!(outbox_action(5, 10, 5, 0, Some(false)), Replace);
+    }
+    #[test]
     fn current_future_or_lagging_rpc_targets_are_not_signed() {
         let info = serde_json::json!({"stacks_tip_height": 100, "burn_block_height": 999});
         assert!(require_past_stacks_target(99, &info).is_ok());
@@ -597,9 +750,20 @@ mod tests {
             })
             .collect();
         let body_headers = serde_json::to_string(&ext).unwrap();
+        // get-juice-config with last-l2-to = 0: the batch hasn't landed.
+        let config_hex = stacks::vm::Value::Tuple(
+            stacks::vm::types::TupleData::from_data(vec![(
+                "last-l2-to".try_into().unwrap(),
+                stacks::vm::Value::UInt(0),
+            )])
+            .unwrap(),
+        )
+        .serialize_to_hex()
+        .unwrap();
         let server = std::thread::spawn(move || {
-            // First attempt: headers, info, accounts, fees, tx (5). Retry: tx (1).
-            for _ in 0..6 {
+            // First attempt: headers, info, accounts, fees, tx (5).
+            // Retry: accounts, bridge read, tx (3) — nonce unused, range not landed.
+            for _ in 0..8 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let mut bytes = Vec::new();
@@ -630,6 +794,8 @@ mod tests {
                     ("200 OK", "{\"nonce\":7}".into())
                 } else if request.contains("/v2/fees/") {
                     ("200 OK", "{\"estimations\":[{\"fee\":9000},{\"fee\":12000}]}".into())
+                } else if request.contains("/call-read/") {
+                    ("200 OK", format!("{{\"okay\":true,\"result\":\"0x{}\"}}", config_hex))
                 } else {
                     let raw = bytes[split..split + len].to_vec();
                     let tx = StacksTransaction::consensus_deserialize(&mut &raw[..]).unwrap();
