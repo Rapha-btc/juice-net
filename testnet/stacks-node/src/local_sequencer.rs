@@ -2,6 +2,7 @@
 //! SQLite journal is authoritative; the inherited indexer is replayed on restart.
 pub mod batch;
 pub mod committer;
+pub mod index;
 pub mod store;
 use crate::{burnchains::mock_events::MockController, Config};
 use stacks::burnchains::events::NewBlock;
@@ -109,6 +110,8 @@ pub fn start(
         .parse()
         .unwrap();
     assert!((100..=60000).contains(&ms));
+    // Per-address L2 index for wallets (history, tx status, withdrawal ids).
+    index::start(config, running.clone());
     let mut slots = MockController::new(config.clone(), coordinator);
     slots.restore_sequencer();
     if std::env::var("JUICE_L1_KEY_FILE").is_ok() {

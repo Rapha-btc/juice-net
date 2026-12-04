@@ -705,6 +705,14 @@ impl EventDispatcher {
             .cloned()
             .chain(boot_receipts.iter().cloned())
             .collect();
+        if crate::local_sequencer::enabled() {
+            crate::local_sequencer::index::record_live(
+                metadata.stacks_block_height,
+                &metadata.index_block_hash().to_string(),
+                &parent_index_hash.to_string(),
+                receipts,
+            );
+        }
 
         let (dispatch_matrix, events) = self.create_dispatch_matrix_and_event_vector(&all_receipts);
 

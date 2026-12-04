@@ -20,7 +20,11 @@ PATHS = [
     ('POST', re.compile(r'/v2/contracts/call-read/' + ADDRESS + '/' + CONTRACT + '/' + FUNCTION), 'read'),
     ('GET', re.compile(r'/v2/withdrawal/stx/[0-9]+/' + PRINCIPAL + r'/[0-9]+/[0-9]+'), 'read'),
     ('GET', re.compile(r'/v2/withdrawal/(?:ft|nft)/[0-9]+/' + PRINCIPAL + r'/[0-9]+/' + ADDRESS + '/' + CONTRACT + r'/[0-9]+'), 'read'),
+    # Juice net per-address index (served by the sequencer on its index port).
+    ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/txs'), 'read'),
+    ('GET', re.compile(r'/v2/juice/tx/(?:0x)?[a-fA-F0-9]{64}'), 'read'),
 ]
+INDEX_PREFIX = '/v2/juice/'
 
 
 def route(method, target):
@@ -37,12 +41,17 @@ def route(method, target):
     if kind is None:
         return None
     query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
-    allowed = {'proof', 'tip'} if path.startswith('/v2/accounts/') else {'tip'} if path.startswith('/v2/contracts/call-read/') else set()
+    allowed = ({'proof', 'tip'} if path.startswith('/v2/accounts/') else {'tip'} if path.startswith('/v2/contracts/call-read/')
+               else {'limit', 'before'} if path.startswith('/v2/juice/address/') else set())
     if set(query) - allowed or any(len(values) != 1 for values in query.values()):
         return None
     if 'proof' in query and query['proof'][0] not in ('0', '1'):
         return None
     if 'tip' in query and not re.fullmatch(r'(?:latest|(?:0x)?[a-fA-F0-9]{64})', query['tip'][0]):
+        return None
+    if 'limit' in query and not (re.fullmatch(r'[0-9]{1,2}', query['limit'][0]) and 1 <= int(query['limit'][0]) <= 50):
+        return None
+    if 'before' in query and not re.fullmatch(r'[0-9]{1,12}', query['before'][0]):
         return None
     return kind
 
@@ -77,8 +86,10 @@ class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, upstream, limits=None, max_connections=16):
+    def __init__(self, address, upstream, limits=None, max_connections=16, index_upstream=None):
         self.upstream = upstream
+        # The per-address index listens on its own port next to the L2 RPC.
+        self.index_upstream = index_upstream or upstream
         self.limits = limits or Limits()
         self.slots = threading.BoundedSemaphore(max_connections)
         super().__init__(address, Handler)
@@ -181,7 +192,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.fail(400, 'Invalid read-only call'); return
         # Fixed upstream + original validated path. No forwarded credentials, XFF,
         # Host override, redirects, cookies or arbitrary request headers.
-        conn = http.client.HTTPConnection(*self.server.upstream, timeout=10)
+        upstream = self.server.index_upstream if target.startswith(INDEX_PREFIX) else self.server.upstream
+        conn = http.client.HTTPConnection(*upstream, timeout=10)
         try:
             conn.request(self.command, target, body or None, {'Content-Type': expected})
             response = conn.getresponse()
@@ -211,10 +223,12 @@ if __name__ == '__main__':
     parser.add_argument('--listen-port', type=int, default=30445)
     parser.add_argument('--target-host', default='127.0.0.1')
     parser.add_argument('--target-port', type=int, default=30443)
+    parser.add_argument('--index-port', type=int, default=30446)
     parser.add_argument('--read-per-minute', type=int, default=120)
     parser.add_argument('--submit-per-minute', type=int, default=12)
     args = parser.parse_args()
     if min(args.read_per_minute, args.submit_per_minute) <= 0:
         parser.error('Rate limits must be positive')
     Gateway((args.listen_addr, args.listen_port), (args.target_host, args.target_port),
-            Limits(args.read_per_minute, args.submit_per_minute)).serve_forever()
+            Limits(args.read_per_minute, args.submit_per_minute),
+            index_upstream=(args.target_host, args.index_port)).serve_forever()

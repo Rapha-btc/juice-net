@@ -71,7 +71,7 @@ services:
     ports:
       - "${JUICE_PUBLIC_RPC_BIND:-127.0.0.1}:30445:30445"
     entrypoint: [python3, /usr/local/bin/juice-rpc-gateway]
-    command: [--listen-addr, "0.0.0.0", --target-host, sequencer, --target-port, "30443", --read-per-minute, "${JUICE_RPC_READ_PER_MINUTE:-120}", --submit-per-minute, "${JUICE_RPC_SUBMIT_PER_MINUTE:-12}"]
+    command: [--listen-addr, "0.0.0.0", --target-host, sequencer, --target-port, "30443", --index-port, "30446", --read-per-minute, "${JUICE_RPC_READ_PER_MINUTE:-120}", --submit-per-minute, "${JUICE_RPC_SUBMIT_PER_MINUTE:-12}"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

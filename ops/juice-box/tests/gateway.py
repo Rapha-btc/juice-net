@@ -124,4 +124,33 @@ class PublicGateway(unittest.TestCase):
                 self.assertEqual(calls,[])
             finally:idle.close()
 
+class IndexRoutes(unittest.TestCase):
+    def test_index_routes_and_query_validation(self):
+        r=gateway.route
+        self.assertEqual(r('GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs'),'read')
+        self.assertEqual(r('GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?limit=50&before=123'),'read')
+        self.assertIsNone(r('GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?limit=51'))
+        self.assertIsNone(r('GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?limit=0'))
+        self.assertIsNone(r('GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?other=1'))
+        self.assertIsNone(r('POST','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs'))
+        self.assertEqual(r('GET','/v2/juice/tx/0x'+'ab'*32),'read')
+        self.assertIsNone(r('GET','/v2/juice/tx/0x12'))
+        self.assertIsNone(r('GET','/v2/juice/admin'))
+
+    def test_index_paths_go_to_the_index_port(self):
+        hits=[]
+        class Idx(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path);self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"results":[]}')
+            def log_message(self,*_):pass
+        idx=http.server.ThreadingHTTPServer(('127.0.0.1',0),Idx)
+        t=threading.Thread(target=idx.serve_forever,daemon=True);t.start()
+        try:
+            with servers() as (public,upstream,calls):
+                public.index_upstream=idx.server_address
+                self.assertEqual(request(public,'GET','/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?limit=5')[0],200)
+                self.assertEqual(hits,['/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs?limit=5'])
+                self.assertEqual(calls,[])
+        finally:idx.shutdown();idx.server_close()
+
 if __name__=='__main__':unittest.main(verbosity=2)

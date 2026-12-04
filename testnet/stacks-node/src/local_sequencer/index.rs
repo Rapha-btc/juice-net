@@ -1,0 +1,556 @@
+//! Per-address L2 transaction index for Juice net wallets.
+//!
+//! Wallets need what the node RPC cannot answer: incoming transfers, the real
+//! status of a tx (success / abort), and where a withdrawal landed (L2 height +
+//! withdrawal id, needed for its proof). Fed in-process from every block the
+//! node processes (`EventDispatcher::process_chain_tip`), with full receipts.
+//! Blocks processed before the index existed are back-filled from chainstate
+//! (no receipts there: status "unknown", except withdrawals, which are
+//! confirmed against the block's withdrawal Merkle tree).
+//!
+//! Canonical only: a different block at an already indexed height (fork /
+//! rewind) drops every row at and above that height before the new block is
+//! recorded. Read-only HTTP: GET /v2/juice/address/{principal}/txs and
+//! GET /v2/juice/tx/{txid} (see `serve`).
+use clarity::boot_util::boot_code_id;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value as Json};
+use stacks::chainstate::stacks::events::{StacksTransactionReceipt, TransactionOrigin};
+use stacks::chainstate::stacks::{StacksBlock, StacksTransaction, TransactionPayload};
+use stacks::vm::events::StacksTransactionEvent;
+use stacks::vm::Value;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+pub const SCHEMA: &str = "
+  PRAGMA journal_mode=WAL;
+  CREATE TABLE IF NOT EXISTS blocks(height INTEGER PRIMARY KEY, block_id TEXT NOT NULL, parent TEXT NOT NULL, source TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS txs(txid TEXT NOT NULL, height INTEGER NOT NULL, block_id TEXT NOT NULL, tx_index INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(txid, block_id));
+  CREATE INDEX IF NOT EXISTS txs_txid ON txs(txid);
+  CREATE TABLE IF NOT EXISTS addr(address TEXT NOT NULL, txid TEXT NOT NULL, height INTEGER NOT NULL, tx_index INTEGER NOT NULL, PRIMARY KEY(address, txid, height));
+  CREATE INDEX IF NOT EXISTS addr_by_height ON addr(address, height DESC, tx_index DESC);
+";
+
+/// One indexed transaction, the JSON returned to wallets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub txid: String,
+    pub tx_index: u32,
+    pub body: Json,
+    /// Addresses this tx touches (sender, transfer recipient).
+    pub addresses: Vec<String>,
+}
+
+pub struct Index {
+    db: Connection,
+}
+
+impl Index {
+    pub fn open(path: &Path) -> rusqlite::Result<Index> {
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(SCHEMA)?;
+        db.pragma_update(None, "synchronous", &"FULL")?;
+        Ok(Index { db })
+    }
+
+    /// Record a canonical block. Idempotent; a different block at an indexed
+    /// height drops that height and everything above it first.
+    pub fn record(&mut self, height: u64, block_id: &str, parent: &str, rows: &[Row], source: &str) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        let existing: Option<String> = tx
+            .query_row("SELECT block_id FROM blocks WHERE height=?1", [height as i64], |r| r.get(0))
+            .optional()?;
+        if existing.as_deref() == Some(block_id) {
+            return tx.commit();
+        }
+        if existing.is_some() {
+            warn!("Juice index: replacing L2 height {} and above (fork/rewind)", height);
+            for t in ["blocks", "txs", "addr"] {
+                tx.execute(&format!("DELETE FROM {} WHERE height>=?1", t), [height as i64])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO blocks(height,block_id,parent,source) VALUES (?1,?2,?3,?4)",
+            params![height as i64, block_id, parent, source],
+        )?;
+        for r in rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO txs(txid,height,block_id,tx_index,body) VALUES (?1,?2,?3,?4,?5)",
+                params![r.txid, height as i64, block_id, r.tx_index, r.body.to_string()],
+            )?;
+            for a in &r.addresses {
+                tx.execute(
+                    "INSERT OR REPLACE INTO addr(address,txid,height,tx_index) VALUES (?1,?2,?3,?4)",
+                    params![a, r.txid, height as i64, r.tx_index],
+                )?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Drop everything above `height` (explicit sequencer rewind).
+    pub fn truncate_above(&mut self, height: u64) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        for t in ["blocks", "txs", "addr"] {
+            tx.execute(&format!("DELETE FROM {} WHERE height>?1", t), [height as i64])?;
+        }
+        tx.commit()
+    }
+
+    pub fn has_height(&self, height: u64) -> rusqlite::Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT 1 FROM blocks WHERE height=?1", [height as i64], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    pub fn tip(&self) -> rusqlite::Result<Option<(u64, String)>> {
+        self.db
+            .query_row("SELECT height, block_id FROM blocks ORDER BY height DESC LIMIT 1", [], |r| {
+                Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+            })
+            .optional()
+    }
+
+    /// Newest first; `before` = only heights strictly below it.
+    pub fn address_txs(&self, address: &str, limit: u32, before: Option<u64>) -> rusqlite::Result<Vec<Json>> {
+        let before = before.map(|b| b as i64).unwrap_or(i64::MAX);
+        let mut st = self.db.prepare(
+            "SELECT t.body FROM addr a JOIN txs t ON t.txid=a.txid AND t.height=a.height
+             WHERE a.address=?1 AND a.height<?2 ORDER BY a.height DESC, a.tx_index DESC LIMIT ?3",
+        )?;
+        let rows = st
+            .query_map(params![address, before, limit.min(50)], |r| r.get::<_, String>(0))?
+            .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok()))
+            .collect();
+        Ok(rows)
+    }
+
+    pub fn tx(&self, txid: &str) -> rusqlite::Result<Option<Json>> {
+        let body: Option<String> = self
+            .db
+            .query_row("SELECT body FROM txs WHERE txid=?1 ORDER BY height DESC LIMIT 1", [txid], |r| r.get(0))
+            .optional()?;
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+    }
+}
+
+pub fn normalize_txid(txid: &str) -> Option<String> {
+    let t = txid.trim_start_matches("0x").to_ascii_lowercase();
+    (t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("0x{}", t))
+}
+
+fn status(receipt: &StacksTransactionReceipt) -> &'static str {
+    if receipt.post_condition_aborted {
+        return "abort_by_post_condition";
+    }
+    match &receipt.result {
+        Value::Response(r) if !r.committed => "abort_by_response",
+        _ => "success",
+    }
+}
+
+/// Withdrawal events emitted by the boot `.subnet` contract in this receipt,
+/// after the block processor inserted their `withdrawal-id`.
+fn withdrawals(receipt: &StacksTransactionReceipt) -> Vec<Json> {
+    let mut out = vec![];
+    for e in &receipt.events {
+        if let StacksTransactionEvent::SmartContractEvent(d) = e {
+            let (contract, topic) = (&d.key.0, &d.key.1);
+            if topic != "print" || (contract != &boot_code_id("subnet", true) && contract != &boot_code_id("subnet", false)) {
+                continue;
+            }
+            if let Value::Tuple(t) = &d.value {
+                let get = |k: &str| t.data_map.get(k).cloned();
+                let kind = get("type").and_then(|v| v.expect_ascii().ok());
+                let id = get("withdrawal-id").and_then(|v| v.expect_u128().ok());
+                if let (Some(kind), Some(id)) = (kind, id) {
+                    out.push(json!({
+                        "type": kind,
+                        "withdrawal_id": id as u64,
+                        "amount": get("amount").and_then(|v| v.expect_u128().ok()).map(|a| a.to_string()),
+                        "nft_id": get("id").and_then(|v| v.expect_u128().ok()).map(|a| a.to_string()),
+                        "asset_contract": get("asset-contract").map(|v| v.to_string().trim_start_matches('\'').to_string()),
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Describe one tx; `receipt` is None for back-filled blocks.
+pub fn describe(tx: &StacksTransaction, tx_index: u32, height: u64, block_id: &str, receipt: Option<&StacksTransactionReceipt>) -> Row {
+    let txid = format!("0x{}", tx.txid());
+    let sender = tx.origin_address().to_string();
+    let mut addresses = vec![sender.clone()];
+    let mut body = json!({
+        "txid": txid,
+        "height": height,
+        "block_id": format!("0x{}", block_id),
+        "tx_index": tx_index,
+        "sender": sender,
+        "nonce": tx.get_origin_nonce(),
+        "fee": tx.get_tx_fee().to_string(),
+        "status": receipt.map(status).unwrap_or("unknown"),
+    });
+    match &tx.payload {
+        TransactionPayload::TokenTransfer(to, amount, memo) => {
+            let to = to.to_string();
+            if to != sender {
+                addresses.push(to.clone());
+            }
+            body["type"] = json!("transfer");
+            body["recipient"] = json!(to);
+            body["amount"] = json!(amount.to_string());
+            body["memo"] = json!(format!("0x{}", stacks::util::hash::to_hex(&memo.0)));
+        }
+        TransactionPayload::ContractCall(cc) => {
+            let contract = format!("{}.{}", cc.address, cc.contract_name);
+            let is_withdraw = cc.contract_name.as_str() == "subnet" && cc.function_name.as_str().contains("withdraw");
+            body["type"] = json!(if is_withdraw { "withdraw" } else { "contract-call" });
+            body["contract"] = json!(contract);
+            body["function"] = json!(cc.function_name.as_str());
+            if is_withdraw {
+                if let Some(Value::UInt(a)) = cc.function_args.first() {
+                    body["amount"] = json!(a.to_string());
+                }
+            }
+            if let Some(r) = receipt {
+                let w = withdrawals(r);
+                if !w.is_empty() {
+                    body["withdrawals"] = json!(w);
+                }
+            }
+        }
+        TransactionPayload::SmartContract(sc, _) => {
+            body["type"] = json!("smart-contract");
+            body["contract"] = json!(format!("{}.{}", sender, sc.name));
+        }
+        TransactionPayload::Coinbase(_) => body["type"] = json!("coinbase"),
+        TransactionPayload::PoisonMicroblock(..) => body["type"] = json!("poison-microblock"),
+    }
+    Row { txid, tx_index, body, addresses }
+}
+
+/// Rows for a block processed live (with receipts).
+pub fn rows_from_receipts(height: u64, block_id: &str, receipts: &[StacksTransactionReceipt]) -> Vec<Row> {
+    receipts
+        .iter()
+        .filter_map(|r| match &r.transaction {
+            TransactionOrigin::Stacks(tx) => Some(describe(tx, r.tx_index, height, block_id, Some(r))),
+            TransactionOrigin::Burn(_) => None,
+        })
+        .collect()
+}
+
+/// Rows for a back-filled block (no receipts). Withdrawal calls get their ids in
+/// block order and are confirmed against the block's withdrawal tree: found =
+/// "success", not found = "abort_by_response" (a failed withdraw emits no event).
+pub fn rows_from_block(
+    height: u64,
+    block_id: &str,
+    block: &StacksBlock,
+    in_tree: &dyn Fn(&str, u64, u128) -> bool,
+) -> Vec<Row> {
+    let mut next_id: u64 = 0;
+    let mut rows = vec![];
+    for (i, tx) in block.txs.iter().enumerate() {
+        let mut row = describe(tx, i as u32, height, block_id, None);
+        if row.body["type"] == "withdraw" {
+            let sender = row.body["sender"].as_str().unwrap_or("").to_string();
+            let amount: u128 = row.body["amount"].as_str().and_then(|a| a.parse().ok()).unwrap_or(0);
+            if in_tree(&sender, next_id, amount) {
+                row.body["status"] = json!("success");
+                row.body["withdrawals"] = json!([{ "type": "stx", "withdrawal_id": next_id, "amount": amount.to_string() }]);
+                next_id += 1;
+            } else {
+                row.body["status"] = json!("abort_by_response");
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+lazy_static! {
+    static ref INDEX: Mutex<Option<Arc<Mutex<Index>>>> = Mutex::new(None);
+}
+
+pub fn init(path: &Path) {
+    match Index::open(path) {
+        Ok(i) => *INDEX.lock().unwrap() = Some(Arc::new(Mutex::new(i))),
+        Err(e) => warn!("Juice index unavailable: {}", e),
+    }
+}
+
+pub fn handle() -> Option<Arc<Mutex<Index>>> {
+    INDEX.lock().unwrap().clone()
+}
+
+/// Hook from the event dispatcher: never fails the node, only logs.
+pub fn record_live(height: u64, block_id: &str, parent: &str, receipts: &[StacksTransactionReceipt]) {
+    if let Some(i) = handle() {
+        let rows = rows_from_receipts(height, block_id, receipts);
+        if let Err(e) = i.lock().unwrap().record(height, block_id, parent, &rows, "live") {
+            warn!("Juice index: failed to record L2 height {}: {}", height, e);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HTTP
+
+fn principal_ok(p: &str) -> bool {
+    let (addr, name) = match p.split_once('.') {
+        Some((a, n)) => (a, Some(n)),
+        None => (p, None),
+    };
+    let addr_ok = addr.len() >= 20 && addr.len() <= 43 && addr.starts_with('S') && addr.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let name_ok = name.map_or(true, |n| !n.is_empty() && n.len() <= 128 && n.as_bytes()[0].is_ascii_alphabetic() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    addr_ok && name_ok
+}
+
+/// GET /v2/juice/address/{principal}/txs?limit=&before= and GET /v2/juice/tx/{txid}.
+pub fn answer(index: &Index, path: &str, query: &str) -> (u16, Json) {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["v2", "juice", "address", principal, "txs"] if principal_ok(principal) => {
+            let mut limit = 50u32;
+            let mut before = None;
+            for kv in query.split('&').filter(|s| !s.is_empty()) {
+                match kv.split_once('=') {
+                    Some(("limit", v)) => match v.parse::<u32>() {
+                        Ok(n) if (1..=50).contains(&n) => limit = n,
+                        _ => return (400, json!({"error": "limit must be 1..50"})),
+                    },
+                    Some(("before", v)) => match v.parse::<u64>() {
+                        Ok(n) => before = Some(n),
+                        _ => return (400, json!({"error": "before must be a height"})),
+                    },
+                    _ => return (400, json!({"error": "unknown query parameter"})),
+                }
+            }
+            match index.address_txs(principal, limit, before) {
+                Ok(rows) => {
+                    let next = if rows.len() as u32 == limit { rows.last().and_then(|r| r["height"].as_u64()) } else { None };
+                    let tip = index.tip().ok().flatten().map(|t| t.0);
+                    (200, json!({"address": principal, "results": rows, "next_before": next, "indexed_tip": tip}))
+                }
+                Err(_) => (500, json!({"error": "index read failed"})),
+            }
+        }
+        ["v2", "juice", "tx", txid] => match normalize_txid(txid) {
+            Some(t) => match index.tx(&t) {
+                Ok(Some(body)) => (200, body),
+                Ok(None) => (404, json!({"error": "tx not indexed"})),
+                Err(_) => (500, json!({"error": "index read failed"})),
+            },
+            None => (400, json!({"error": "invalid txid"})),
+        },
+        _ => (404, json!({"error": "not found"})),
+    }
+}
+
+/// Serve the read-only index on `bind:port` (own thread, own read connection).
+pub fn serve(path: std::path::PathBuf, bind: &str, port: u16) {
+    use warp::Filter;
+    let bind_ip: std::net::IpAddr = bind.parse().expect("index bind address");
+    std::thread::Builder::new()
+        .name("juice-index-rpc".into())
+        .spawn(move || {
+            let reader = match Index::open(&path) {
+                Ok(i) => Arc::new(Mutex::new(i)),
+                Err(e) => {
+                    warn!("Juice index RPC disabled: {}", e);
+                    return;
+                }
+            };
+            let route = warp::get()
+                .and(warp::path::full())
+                .and(warp::query::raw().or(warp::any().map(String::new)).unify())
+                .map(move |p: warp::path::FullPath, q: String| {
+                    let (code, body) = answer(&reader.lock().unwrap(), p.as_str(), &q);
+                    warp::reply::with_status(
+                        warp::reply::json(&body),
+                        warp::http::StatusCode::from_u16(code).unwrap_or(warp::http::StatusCode::INTERNAL_SERVER_ERROR),
+                    )
+                });
+            let rt = tokio::runtime::Runtime::new().expect("tokio");
+            rt.block_on(warp::serve(route).run((bind_ip, port)));
+        })
+        .expect("spawn juice index rpc");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(txid: &str, idx: u32, addrs: &[&str], body: Json) -> Row {
+        Row { txid: txid.into(), tx_index: idx, body, addresses: addrs.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn tmp() -> Index {
+        let dir = tempfile_dir();
+        Index::open(&dir.join("idx.sqlite")).unwrap()
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("juice-index-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn records_and_queries_by_address_newest_first() {
+        let mut i = tmp();
+        i.record(1, "b1", "b0", &[row("0x01", 0, &["SPA", "SPB"], json!({"txid":"0x01","height":1}))], "live").unwrap();
+        i.record(2, "b2", "b1", &[row("0x02", 0, &["SPB"], json!({"txid":"0x02","height":2}))], "live").unwrap();
+        let b = i.address_txs("SPB", 50, None).unwrap();
+        assert_eq!(b.iter().map(|r| r["txid"].as_str().unwrap()).collect::<Vec<_>>(), vec!["0x02", "0x01"]);
+        assert_eq!(i.address_txs("SPA", 50, None).unwrap().len(), 1);
+        assert_eq!(i.address_txs("SPB", 50, Some(2)).unwrap().len(), 1);
+        assert_eq!(i.tx("0x01").unwrap().unwrap()["height"], 1);
+    }
+
+    #[test]
+    fn same_block_is_idempotent_and_fork_drops_above() {
+        let mut i = tmp();
+        let r1 = [row("0x01", 0, &["SPA"], json!({"txid":"0x01"}))];
+        i.record(1, "b1", "b0", &r1, "live").unwrap();
+        i.record(1, "b1", "b0", &r1, "live").unwrap();
+        i.record(2, "b2", "b1", &[row("0x02", 0, &["SPA"], json!({"txid":"0x02"}))], "live").unwrap();
+        i.record(3, "b3", "b2", &[row("0x03", 0, &["SPA"], json!({"txid":"0x03"}))], "live").unwrap();
+        // a different block at height 2: heights 2 and 3 go away
+        i.record(2, "b2x", "b1", &[row("0x09", 0, &["SPA"], json!({"txid":"0x09"}))], "live").unwrap();
+        let ids: Vec<String> = i.address_txs("SPA", 50, None).unwrap().iter().map(|r| r["txid"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ids, vec!["0x09", "0x01"]);
+        assert!(i.tx("0x03").unwrap().is_none());
+        assert_eq!(i.tip().unwrap().unwrap(), (2, "b2x".to_string()));
+        i.truncate_above(1).unwrap();
+        assert_eq!(i.tip().unwrap().unwrap().0, 1);
+    }
+
+    #[test]
+    fn http_answers_validate_inputs() {
+        let mut i = tmp();
+        i.record(5, "b5", "b4", &[row("0x00000000000000000000000000000000000000000000000000000000000000aa", 0, &["SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T"], json!({"txid":"0xaa","height":5}))], "live").unwrap();
+        let (c, b) = answer(&i, "/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs", "limit=10");
+        assert_eq!(c, 200);
+        assert_eq!(b["results"].as_array().unwrap().len(), 1);
+        assert_eq!(b["indexed_tip"], 5);
+        assert_eq!(answer(&i, "/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs", "limit=51").0, 400);
+        assert_eq!(answer(&i, "/v2/juice/address/sp3cp/txs", "").0, 404);
+        assert_eq!(answer(&i, "/v2/juice/address/SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T/txs", "evil=1").0, 400);
+        assert_eq!(answer(&i, "/v2/juice/tx/00000000000000000000000000000000000000000000000000000000000000AA", "").0, 200);
+        assert_eq!(answer(&i, "/v2/juice/tx/zz", "").0, 400);
+        assert_eq!(answer(&i, "/v2/juice/tx/0x00000000000000000000000000000000000000000000000000000000000000bb", "").0, 404);
+        assert_eq!(answer(&i, "/v2/info", "").0, 404);
+    }
+}
+
+/// Back-fill heights the live hook never saw (blocks processed before the index
+/// existed), walking the canonical chain back from the newest live-indexed block.
+/// Idempotent: heights already indexed are skipped. Runs once per start.
+pub fn spawn_backfill(config: crate::Config, running: Arc<std::sync::atomic::AtomicBool>) {
+    use stacks::chainstate::stacks::db::StacksChainState;
+    use stacks::clarity_vm::withdrawal::make_key_for_stx_withdrawal;
+    use stacks::types::chainstate::StacksBlockId;
+    use stacks::vm::types::PrincipalData;
+    use std::sync::atomic::Ordering;
+    std::thread::Builder::new()
+        .name("juice-index-backfill".into())
+        .spawn(move || {
+            // Wait for the first live block: it gives a canonical tip to walk from.
+            let tip = loop {
+                if !running.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(i) = handle() {
+                    if let Ok(Some(t)) = i.lock().unwrap().tip() {
+                        break t;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            };
+            let (mut chainstate, _) = match StacksChainState::open(
+                config.is_mainnet(),
+                config.node.chain_id,
+                &config.get_chainstate_path_str(),
+                Some(config.node.get_marf_opts()),
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("Juice index back-fill: cannot open chainstate: {:?}", e);
+                    return;
+                }
+            };
+            let tip_id = match StacksBlockId::from_hex(&tip.1) {
+                Ok(t) => t,
+                Err(_) => return,
+            };
+            let mut filled = 0u64;
+            for height in (1..tip.0).rev() {
+                if !running.load(Ordering::SeqCst) {
+                    return;
+                }
+                let idx = match handle() {
+                    Some(i) => i,
+                    None => return,
+                };
+                if idx.lock().unwrap().has_height(height).unwrap_or(false) {
+                    continue;
+                }
+                let block_id = match chainstate.index_conn().ok().and_then(|c| c.get_ancestor_block_hash(height, &tip_id).ok().flatten()) {
+                    Some(b) => b,
+                    None => continue,
+                };
+                let info = match StacksChainState::get_stacks_block_header_info_by_index_block_hash(chainstate.db(), &block_id) {
+                    Ok(Some(i)) => i,
+                    _ => continue,
+                };
+                let block = match StacksChainState::load_block(&chainstate.blocks_path, &info.consensus_hash, &info.anchored_header.block_hash()) {
+                    Ok(Some(b)) => b,
+                    _ => continue,
+                };
+                let parent = chainstate
+                    .index_conn()
+                    .ok()
+                    .and_then(|c| if height > 1 { c.get_ancestor_block_hash(height - 1, &tip_id).ok().flatten() } else { None })
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                let tree = info.withdrawal_tree.clone();
+                let in_tree = |sender: &str, id: u64, amount: u128| -> bool {
+                    match PrincipalData::parse(sender) {
+                        Ok(p) => {
+                            let key = make_key_for_stx_withdrawal(&p, id as u32, amount, height);
+                            key.serialize_to_vec().ok().map_or(false, |b| tree.path(&b).is_some())
+                        }
+                        Err(_) => false,
+                    }
+                };
+                let rows = rows_from_block(height, &block_id.to_string(), &block, &in_tree);
+                if let Err(e) = idx.lock().unwrap().record(height, &block_id.to_string(), &parent, &rows, "backfill") {
+                    warn!("Juice index back-fill: height {}: {}", height, e);
+                    continue;
+                }
+                filled += 1;
+                if filled % 1000 == 0 {
+                    info!("Juice index back-fill: {} heights", filled);
+                }
+            }
+            info!("Juice index back-fill complete: {} heights", filled);
+        })
+        .expect("spawn juice index backfill");
+}
+
+/// Open the index next to the sequencer data, start its RPC and back-fill.
+pub fn start(config: &crate::Config, running: Arc<std::sync::atomic::AtomicBool>) {
+    let path = Path::new(&config.node.working_dir).join("juice-index.sqlite");
+    init(&path);
+    let bind = if super::isolated_container() { "0.0.0.0" } else { "127.0.0.1" };
+    let port: u16 = std::env::var("JUICE_INDEX_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(30446);
+    serve(path, bind, port);
+    spawn_backfill(config.clone(), running);
+}

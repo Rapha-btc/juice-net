@@ -285,3 +285,42 @@ CORS, header stripping, per-peer/global quotas and concurrency tests. The local
 harness can start it with `local-gateway.py RUN_DIR`; set
 `JUICE_USE_PUBLIC_GATEWAY=1` when running `bridge-loop.cjs` to route L2 account
 reads, deployment/call submissions, read-only calls and proof fetches through it.
+
+## Per-address L2 index (feat/l2-indexer)
+
+Wallets need incoming transfers, the real status of a tx and where a withdrawal
+landed (L2 height + withdrawal id, needed for its proof). The node RPC can't
+answer that, so the sequencer keeps `juice-index.sqlite` next to its data dir
+(WAL, `synchronous=FULL`), fed in-process from every block it processes, with
+receipts. It's canonical only: a different block at an indexed height drops that
+height and everything above it before recording the new one.
+
+**Back-fill:** blocks processed before the index existed are filled from
+chainstate on start, walking back from the first live block. Chainstate keeps
+no receipts, so those rows have `status: "unknown"`, except withdrawals, which
+are checked against the block's withdrawal Merkle tree: found = `success` with
+its `withdrawal_id`, not found = `abort_by_response`.
+
+Read-only HTTP on `JUICE_INDEX_PORT` (default 30446, same bind rule as the RPC;
+the public gateway forwards to it with `--index-port`):
+
+- `GET /v2/juice/address/{principal}/txs?limit=1..50&before=<height>`, newest
+  first: `{"address", "results": [tx…], "next_before": height|null, "indexed_tip"}`.
+- `GET /v2/juice/tx/{txid}` (0x optional): one tx, 404 if not indexed.
+
+A tx object looks like this: `{txid, height, block_id, tx_index, sender, nonce, fee, status:
+success|abort_by_response|abort_by_post_condition|unknown, type: transfer|withdraw|contract-call|smart-contract|coinbase,
+recipient?, amount?, memo?, contract?, function?, withdrawals?: [{type, withdrawal_id, amount, nft_id?, asset_contract?}]}`.
+Amounts and fees are strings in uSTX.
+
+### Upgrade on the juice box (no data wipe)
+1. `docker pull ghcr.io/rapha-btc/juice-net:<tag>` and check the digest. Set that image for all
+   three services in `/opt/juice-net/docker-compose.yml`, and add
+   `--index-port, "30446"` to the `public-rpc` command, as in this compose.
+2. `docker compose --profile public-rpc up -d`. This recreates the sequencer and
+   gateway; the data dir is kept, and the sequencer resumes from its journal.
+3. Catch up L1 if the restart left a gap: `/opt/juice-net/replay-l1.sh <cursor+1>`.
+4. The back-fill runs once in the background ("Juice index back-fill complete: N heights" in the logs).
+5. Verify: `curl https://juicenet.juiceofbtc.com/v2/juice/address/<SP…>/txs?limit=5` returns
+   200 with `indexed_tip` near `/v2/info`'s `stacks_tip_height`. Then
+   `curl https://juicenet.juiceofbtc.com/v2/juice/tx/<txid>` returns the tx.
