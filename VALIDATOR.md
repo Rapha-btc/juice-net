@@ -5,6 +5,9 @@ Juice net is a fast L2 tethered to Stacks mainnet. Stage 1, today, is one sequen
 This brief has everything public needed to build and run it. It contains no keys and no private endpoints.
 
 ## What's live (public)
+
+> **Dry run.** This bridge is a dry-run deployment: a new bridge will be deployed later and replace it, with new coordinates. The design below stays the same.
+
 | | |
 |---|---|
 | L1 bridge | `SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22.juice-net-subnet` (Stacks mainnet, deployed at block 9645105, Clarity 6) |
