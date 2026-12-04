@@ -756,4 +756,20 @@ Two parts, both reusing the inherited machinery where it exists.
   - Otherwise rebroadcast the identical bytes, as before.
 - The bridge's non-overlapping ranges and spend-once leaves keep a late-landing original from double-paying.
 
-**Not verified here:** the node-level path (indexer reorg to the new slot fork, sortition re-processing, mempool re-mining) has no end-to-end test in this change. Rehearse it locally before setting `JUICE_REORG_REWIND=1` on the juice box. Store-level and committer decision tests cover the journal behavior.
+**Node-level e2e (2026-12-03, `ops/juice-box/tests/fork-rewind.py`, real `subnet-node` binary, mock L1 feed, 14/14):**
+- Rewind ON: deposit-stx credited (5 STX) -> longer competing L1 branch orphans its block -> L2 balance back to 0, one `rewinds` row (`from_slot 3, old_last_slot 6, l2_floor 2, generation 1`), deposit row deleted, L2 keeps producing, a deposit on the new branch is credited once (7 STX).
+- Rewind OFF: the same fork halts durably (`meta.halted`), the observer refuses the fork blocks with 409, no further L2 blocks, no rewind row.
+- Not covered: a rewind that re-mines user txs from the mempool (no L2 user tx in the test), and a fork against a real L1 node (the feed is synthetic `/new_block` JSON through the authenticated observer).
+
+## 2026-12-03 — next line (branch `feat/juice-net-next`)
+
+`feat/juice-net-main` (auto-claim + L2 tokens) + `feat/reorg-safety` + skip-empty-blocks.
+
+**Merge notes.**
+- Schema is the union of both sides, all additive `add_column` (no wipe vs 54790ba2c). `deposits.l1_height` meant the same on both sides (the L1 block carrying the event); the deposit insert now also stores `l1_hash`, and the batch receipt sets both `l1_height/l1_txid/l1_time` (activity) and `receipt_l1_height/status` (reorg).
+- One outbox, two kinds. `kind="claim"` keeps the claimer's check (leaf spent -> claimed; nonce consumed without paying, e.g. aborted because its batch was orphaned -> retry in 10 min; else rebroadcast). Commit-batch outboxes get `outbox_action` (Landed / Dropped / Replace / Rebroadcast). A claim never blocks a dropped batch: the next tick after the claim resolves posts the batch.
+- `JUICE_REORG_REWIND` default stays OFF.
+
+**Skip empty blocks (`JUICE_EMPTY_BLOCK_SECS`, default 60, 0 = off).** The slot loop still ticks every `JUICE_SLOT_MS`; it produces a slot only when the staged L2 block carries txs, a released L1 deposit waits to be credited, a tx was admitted to the mempool since the last slot (`LAST_MEMPOOL_ADMIT_MS` hook in `MemPoolDB::try_add_tx`), no slot time is recorded yet, or the heartbeat is due. Latency with activity is unchanged (next tick). Every produced block still has its one coinbase; withdrawals, batches, auto-claim, the index and rewinds see a normal (shorter) chain. Rewind catch-up slots are unaffected (they bypass the check).
+- Measured (real binary, local disk): ~100 KB of data dir per empty L2 block (chainstate + MARF + sqlite WAL). Without skipping: 172,800 blocks/day ≈ 17 GB/day. With the 60 s heartbeat: 1,440 empty blocks/day ≈ 144 MB/day idle (~53 GB/year), plus one block per ~500 ms of real activity. Fork e2e saw 2-3 blocks in 12 s idle with a 5 s heartbeat (vs ~24).
+
