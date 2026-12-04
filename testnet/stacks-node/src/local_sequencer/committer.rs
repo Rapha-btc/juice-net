@@ -6,7 +6,7 @@
 //! Empty ranges are never posted otherwise.
 use super::{
     batch::{self, Cadence},
-    state,
+    claimer, state,
     store::{Batch, Result, Store},
 };
 use crate::{
@@ -26,13 +26,21 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+/// The L1 miner key's single in-flight tx (batch commit or auto-claim).
 #[derive(Clone, Serialize, Deserialize)]
-struct Outbox {
-    batch_id: u64,
-    txid: String,
-    raw: String,
-    nonce: u64,
-    fee: u64,
+pub struct Outbox {
+    pub batch_id: u64,
+    pub txid: String,
+    pub raw: String,
+    pub nonce: u64,
+    pub fee: u64,
+    /// "" (older rows) / "batch" = commit-batch, "claim" = auto-claim withdraw-stx.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub claim: Option<String>,
+    #[serde(default)]
+    pub leaf: Option<String>,
 }
 fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or(default.into())
@@ -146,13 +154,45 @@ fn tick(
     };
     let pending = if let Some(old) = old {
         let p: Outbox = serde_json::from_str(&old)?;
-        let s = shared.lock().unwrap();
-        if s.batch_confirmed(p.batch_id)? {
-            s.db.execute("DELETE FROM outbox WHERE id=1", [])?;
-            return Ok(());
+        if p.kind == "claim" {
+            let miner = l1_addr_from_signer(mainnet, signer).to_string();
+            match claimer::check_claim_outbox(shared, config, client, l1, &miner, &p)? {
+                claimer::OutboxCheck::Done => return Ok(()),
+                claimer::OutboxCheck::Rebroadcast => p,
+            }
+        } else {
+            let s = shared.lock().unwrap();
+            if s.batch_confirmed(p.batch_id)? {
+                s.db.execute("DELETE FROM outbox WHERE id=1", [])?;
+                return Ok(());
+            }
+            p
         }
-        p
     } else {
+        match build_batch(shared, config, client, l1, l2, signer, mainnet, cadence)? {
+            Some(p) => p,
+            // No batch due: the same nonce owner may auto-claim instead.
+            None => match claimer::claim_tick(shared, config, client, l1, l2, signer.get_sk(), mainnet)? {
+                Some(p) => p,
+                None => return Ok(()),
+            },
+        }
+    };
+    broadcast(shared, client, l1, pending)
+}
+
+/// The batch path: Some(signed, fsynced outbox) when a batch is due.
+fn build_batch(
+    shared: &Arc<std::sync::Mutex<Store>>,
+    config: &Config,
+    client: &reqwest::blocking::Client,
+    l1: &str,
+    l2: &str,
+    signer: &mut BurnchainOpSigner,
+    mainnet: bool,
+    cadence: &Cadence,
+) -> Result<Option<Outbox>> {
+    {
         let (from, to, has_withdrawals, released, last_burn, last_secs, to_hash, target_hash) = {
             let s = shared.lock().unwrap();
             s.healthy()?;
@@ -179,7 +219,7 @@ fn tick(
         };
         // Nothing to post and no heartbeat due: no network call at all.
         if from > to || (!has_withdrawals && now_secs() < last_secs.saturating_add(cadence.heartbeat_secs)) {
-            return Ok(());
+            return Ok(None);
         }
         let info: serde_json::Value = client
             .get(format!("{}/v2/info", l1))
@@ -200,11 +240,11 @@ fn tick(
             last_secs,
         ) {
             Some(r) => r,
-            None => return Ok(()),
+            None => return Ok(None),
         };
         let (to_hash, target_hash) = match (to_hash, target_hash) {
             (Some(a), Some(b)) => (a, b),
-            _ => return Ok(()),
+            _ => return Ok(None),
         };
         let blocks = canonical_range(client, l2, from, to, &to_hash)?;
         let bottom: Vec<(u64, String)> = blocks
@@ -292,6 +332,9 @@ fn tick(
             raw: to_hex(&tx.serialize_to_vec()),
             nonce,
             fee,
+            kind: "batch".into(),
+            claim: None,
+            leaf: None,
         };
         dbtx.execute(
             "INSERT INTO outbox VALUES (1,?1)",
@@ -309,8 +352,16 @@ fn tick(
         info!("Juice net batch signed";
               "reason" => ?reason, "l2_from" => from, "l2_to" => to,
               "withdrawal_blocks" => hashes.len(), "fee" => fee);
-        p
-    };
+        Ok(Some(p))
+    }
+}
+
+fn broadcast(
+    shared: &Arc<std::sync::Mutex<Store>>,
+    client: &reqwest::blocking::Client,
+    l1: &str,
+    pending: Outbox,
+) -> Result<()> {
     {
         shared.lock().unwrap().healthy()?;
     }
@@ -320,6 +371,16 @@ fn tick(
         .body(hex_bytes(&pending.raw)?)
         .send()?;
     if !response.status().is_success() {
+        // A rejected claim must never block batches behind it.
+        if pending.kind == "claim" && response.status().as_u16() == 400 {
+            let body = response.text().unwrap_or_default();
+            // Still ours in the mempool: keep the outbox, check again next tick.
+            if body.contains("AlreadyInMempool") || body.contains("ConflictingNonceInMempool") {
+                return Ok(());
+            }
+            claimer::drop_rejected_claim(shared, &pending, &format!("L1 rejected claim: {}", body))?;
+            return Ok(());
+        }
         return Err(format!(
             "L1 broadcast HTTP {}; signed outbox retained",
             response.status()

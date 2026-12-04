@@ -690,3 +690,29 @@ Migration: v2 is a new contract → new `JUICE_BRIDGE`, fresh data dir, new
 checkpoint just before its deploy, new `JUICE_BRIDGE_SOURCE_SHA256`; wallets keep
 the same proof call but must read the batch root from `withdrawal_root` (already
 what they pass) and treat a missing `batch` as "waiting for L1 commit".
+
+## 2026-12-03 — auto-claim, fee sweep, activity endpoint (branch `feat/auto-claim`)
+- **Auto-claim for every user**: the committer thread claims each L2 STX
+  withdrawal on L1 (`withdraw-stx`, L1 miner key) once batched, registered and
+  past the challenge window. Shares the single outbox/nonce with batch commits;
+  skip while paused; daily cap → retry hourly; ≤1 claim per Stacks block;
+  `is-leaf-spent` + `claims` dedupe; `JUICE-ALERT` after 3 failures. A claim
+  is done only once the miner nonce passed it: mined + spent = claimed, mined +
+  unspent = aborted → retry. FT/NFT: TODO.
+- **Daily fee sweep**: producer L2 balance ≥ 1 STX → L2 withdraw → auto-claim →
+  L1 forward to `JUICE_TREASURY` (chavita.btc), stored signed bytes, done once
+  the producer's L1 nonce passed them.
+- **Activity endpoint** `/v2/juice/address/{p}/activity` (gateway allowlisted,
+  limit ≤ 50, cursor `time.height.tx_index`): one paginated list of deposits,
+  sends/receives and withdrawals with final states. Index rows gain `time`
+  (live: production time; back-fill and already-indexed blocks: slot time).
+  Credited deposits are indexed as L2 rows (burn ops, STX only).
+- **Schema**: additive only (`claims` table, new nullable columns on
+  `deposits`/`batches`/`claims`/`blocks`, one-time fill from stored L1 bodies).
+  **No data wipe.**
+- Cost: ≈ 0.01 STX per claim from the L1 miner wallet; alert when < 2 STX.
+- Tests: Rust `local_sequencer` 42 pass (claim decision: not committed / in
+  window / ready / spent / revoked; daily cap; outbox done-after-nonce; claims
+  dedupe + backoff; sweep threshold/cadence; forward amount; activity order,
+  withdrawal states, cursor paging, journal-less mode). Gateway tests pass.
+  Not run: a live L1 claim (first real one will be the 0.008 STX withdrawal in batch #1).

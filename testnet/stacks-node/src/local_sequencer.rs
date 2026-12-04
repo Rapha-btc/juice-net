@@ -1,6 +1,8 @@
 //! Single-operator sequencer. Virtual full-anchor slots are distinct from L1.
 //! SQLite journal is authoritative; the inherited indexer is replayed on restart.
+pub mod activity;
 pub mod batch;
+pub mod claimer;
 pub mod committer;
 pub mod index;
 pub mod store;

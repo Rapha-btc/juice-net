@@ -62,6 +62,23 @@ impl Store {
           CREATE TABLE IF NOT EXISTS candidates(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, l2_from INTEGER NOT NULL, l2_to INTEGER NOT NULL, tip TEXT NOT NULL, root TEXT NOT NULL, bottom TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, l1_id INTEGER);")?;
+        // Auto-claim bookkeeping + activity columns: additive, so an upgrade
+        // needs no data wipe.
+        db.execute_batch(super::claimer::SCHEMA)?;
+        for (table, col) in [
+            ("deposits", "address TEXT"),
+            ("deposits", "amount TEXT"),
+            ("deposits", "l1_height INTEGER"),
+            ("deposits", "l1_time INTEGER"),
+            ("batches", "l1_height INTEGER"),
+            ("batches", "l1_txid TEXT"),
+            ("batches", "l1_time INTEGER"),
+            ("claims", "batch INTEGER"),
+            ("claims", "root_burn INTEGER"),
+            ("claims", "ready_at INTEGER"),
+        ] {
+            add_column(&db, table, col)?;
+        }
         let encoded = serde_json::to_string(&policy)?;
         let old: Option<String> = db
             .query_row("SELECT v FROM meta WHERE k='policy'", [], |r| r.get(0))
@@ -79,11 +96,51 @@ impl Store {
             "INSERT OR IGNORE INTO meta VALUES ('released',?1)",
             [policy.start_height.to_string()],
         )?;
-        Ok(Self {
+        let s = Self {
             db,
             policy,
             _lock: lock,
-        })
+        };
+        if s.meta_u64("l1_refs_v1", 0)? == 0 {
+            s.backfill_l1_refs()?;
+            s.set_meta("l1_refs_v1", 1)?;
+        }
+        Ok(s)
+    }
+    /// One-time fill of the activity columns for rows recorded before they
+    /// existed, from the stored L1 blocks (the journal keeps every L1 body).
+    fn backfill_l1_refs(&self) -> Result<()> {
+        let contract = QualifiedContractIdentifier::parse(&self.policy.contract)?;
+        let bodies: Vec<String> = {
+            let mut q = self.db.prepare("SELECT body FROM l1 ORDER BY height")?;
+            let v = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            v
+        };
+        let tx = self.db.unchecked_transaction()?;
+        for body in bodies {
+            let b: NewBlock = match serde_json::from_str(&body) {
+                Ok(b) => b,
+                Err(_) => continue,
+            };
+            for e in &b.events {
+                if deposit(e, &contract) {
+                    let (address, amount) = deposit_fields(e);
+                    tx.execute(
+                        "UPDATE deposits SET address=?2, amount=?3, l1_height=?4, l1_time=?5 WHERE id=?1 AND l1_height IS NULL",
+                        params![format!("{}:{}", e.txid, e.event_index), address, amount, b.block_height, l1_time(&b)],
+                    )?;
+                }
+                if let Some((from, to, _, root, l1_id)) = batch_event(e, &contract) {
+                    tx.execute(
+                        "UPDATE batches SET l1_height=?3, l1_txid=?4, l1_time=?5 WHERE confirmed=1 AND l1_id=?1 AND root=?2 AND l1_txid IS NULL",
+                        params![l1_id, root, b.block_height, format!("0x{}", e.txid), l1_time(&b)],
+                    )?;
+                    let _ = (from, to);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn healthy(&self) -> Result<()> {
         let halted: Option<String> = self
@@ -336,12 +393,13 @@ impl Store {
             let body: String =
                 tx.query_row("SELECT body FROM l1 WHERE height=?1", [h], |r| r.get(0))?;
             let b: NewBlock = serde_json::from_str(&body)?;
-            for event in b.events {
+            for event in b.events.clone() {
                 if deposit(&event, &contract) {
                     let id = format!("{}:{}", event.txid, event.event_index);
+                    let (address, amount) = deposit_fields(&event);
                     tx.execute(
-                        "INSERT OR IGNORE INTO deposits(id,body) VALUES (?1,?2)",
-                        params![id, serde_json::to_string(&event)?],
+                        "INSERT OR IGNORE INTO deposits(id,body,address,amount,l1_height,l1_time) VALUES (?1,?2,?3,?4,?5,?6)",
+                        params![id, serde_json::to_string(&event)?, address, amount, h, l1_time(&b)],
                     )?;
                 }
                 // Batch receipt (juice-net-bridge-v2): a successful print from OUR
@@ -363,8 +421,8 @@ impl Store {
                                     .optional()?;
                                 if let Some(id) = id {
                                     tx.execute(
-                                        "UPDATE batches SET confirmed=1, l1_id=?2 WHERE id=?1",
-                                        params![id, l1_id],
+                                        "UPDATE batches SET confirmed=1, l1_id=?2, l1_height=?3, l1_txid=?4, l1_time=?5 WHERE id=?1",
+                                        params![id, l1_id, h, format!("0x{}", event.txid), l1_time(&b)],
                                     )?;
                                     tx.execute(
                                         "UPDATE proposals SET confirmed=1 WHERE height BETWEEN ?1 AND ?2",
@@ -560,6 +618,45 @@ fn batch_receipt(v: &Value) -> Option<(u64, u64, String, String, u64)> {
         buf("batch-root")?,
         uint("batch-id")?,
     ))
+}
+/// L1 block time: the Nakamoto anchor time when known, else the burn time.
+pub(crate) fn l1_time(b: &NewBlock) -> u64 {
+    b.block_time.unwrap_or(b.burn_block_time)
+}
+/// (credited address, amount) of a deposit print, when it carries them.
+pub(crate) fn deposit_fields(e: &NewBlockTxEvent) -> (Option<String>, Option<String>) {
+    match e.contract_event.as_ref().map(|c| &c.value) {
+        Some(Value::Tuple(t)) => (
+            match t.data_map.get("sender") {
+                Some(Value::Principal(p)) => Some(p.to_string()),
+                _ => None,
+            },
+            match t.data_map.get("amount") {
+                Some(Value::UInt(n)) => Some(n.to_string()),
+                _ => None,
+            },
+        ),
+        _ => (None, None),
+    }
+}
+/// A successful batch-commit print from `contract`.
+fn batch_event(e: &NewBlockTxEvent, contract: &QualifiedContractIdentifier) -> Option<(u64, u64, String, String, u64)> {
+    let ce = e.contract_event.as_ref()?;
+    if !e.committed || ce.contract_identifier != *contract || ce.topic != "print" || !named(&ce.value, "batch-commit") {
+        return None;
+    }
+    batch_receipt(&ce.value)
+}
+/// Deposit print from `contract` (any asset), public for the activity view.
+pub(crate) fn is_deposit(e: &NewBlockTxEvent, c: &QualifiedContractIdentifier) -> bool {
+    deposit(e, c)
+}
+fn add_column(db: &Connection, table: &str, col: &str) -> Result<()> {
+    match db.execute(&format!("ALTER TABLE {} ADD COLUMN {}", table, col), []) {
+        Ok(_) => Ok(()),
+        Err(e) if e.to_string().contains("duplicate column") => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 fn named(v: &Value, name: &str) -> bool {
     if let Value::Tuple(t) = v {

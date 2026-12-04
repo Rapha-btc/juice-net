@@ -568,6 +568,75 @@ impl DirectCommitter {
     /// Juice net batched settlement: juice-net-bridge-v2 `commit-batch(l2-from,
     /// l2-to, l2-tip, target-chain-tip, target-chain-height, batch-root)`.
     /// Same signing, version, chain id and post-condition mode as commit-block.
+    /// Any signed contract call on the bridge (auto-claim `withdraw-stx`).
+    /// Same version / anchor / post-condition mode / chain id rules as commits.
+    pub(crate) fn make_bridge_call(
+        &self,
+        sender: &StacksPrivateKey,
+        sender_nonce: u64,
+        tx_fee: u64,
+        function: &str,
+        function_args: Vec<ClarityValue>,
+    ) -> Result<StacksTransaction, Error> {
+        let QualifiedContractIdentifier {
+            issuer: contract_addr,
+            name: contract_name,
+        } = self.config.contract_identifier.clone();
+        let payload = TransactionContractCall {
+            address: contract_addr.into(),
+            contract_name,
+            function_name: ClarityName::try_from(function).map_err(|_| Error::BadCommitment)?,
+            function_args,
+        };
+        self.sign_payload(sender, sender_nonce, tx_fee, payload.into())
+    }
+
+    /// Plain STX transfer on L1 (fee sweep forward to the treasury).
+    pub(crate) fn make_stx_transfer(
+        &self,
+        sender: &StacksPrivateKey,
+        sender_nonce: u64,
+        tx_fee: u64,
+        recipient: stacks::vm::types::PrincipalData,
+        amount: u64,
+    ) -> Result<StacksTransaction, Error> {
+        let payload = stacks::chainstate::stacks::TransactionPayload::TokenTransfer(
+            recipient,
+            amount,
+            stacks::chainstate::stacks::TokenTransferMemo([0u8; 34]),
+        );
+        self.sign_payload(sender, sender_nonce, tx_fee, payload)
+    }
+
+    fn sign_payload(
+        &self,
+        sender: &StacksPrivateKey,
+        sender_nonce: u64,
+        tx_fee: u64,
+        payload: stacks::chainstate::stacks::TransactionPayload,
+    ) -> Result<StacksTransaction, Error> {
+        let version = if self.config.is_mainnet() {
+            TransactionVersion::Mainnet
+        } else {
+            TransactionVersion::Testnet
+        };
+        let mut cond = TransactionSpendingCondition::new_singlesig_p2pkh(
+            StacksPublicKey::from_private(sender),
+        )
+        .expect("Failed to create p2pkh spending condition from public key.");
+        cond.set_nonce(sender_nonce);
+        cond.set_tx_fee(tx_fee);
+        let mut unsigned_tx = StacksTransaction::new(version, TransactionAuth::Standard(cond), payload);
+        unsigned_tx.anchor_mode = self.config.anchor_mode.clone();
+        unsigned_tx.post_condition_mode = TransactionPostConditionMode::Allow;
+        unsigned_tx.chain_id = self.config.chain_id;
+        let mut tx_signer = StacksTransactionSigner::new(&unsigned_tx);
+        tx_signer.sign_origin(sender).unwrap();
+        Ok(tx_signer
+            .get_tx()
+            .expect("Failed to get signed transaction from signer"))
+    }
+
     pub(crate) fn make_batch_contract_call(
         &self,
         sender: &StacksPrivateKey,

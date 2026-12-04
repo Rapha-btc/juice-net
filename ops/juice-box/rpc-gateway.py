@@ -22,6 +22,7 @@ PATHS = [
     ('GET', re.compile(r'/v2/withdrawal/(?:ft|nft)/[0-9]+/' + PRINCIPAL + r'/[0-9]+/' + ADDRESS + '/' + CONTRACT + r'/[0-9]+'), 'read'),
     # Juice net per-address index (served by the sequencer on its index port).
     ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/txs'), 'read'),
+    ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/activity'), 'read'),
     ('GET', re.compile(r'/v2/juice/tx/(?:0x)?[a-fA-F0-9]{64}'), 'read'),
 ]
 INDEX_PREFIX = '/v2/juice/'
@@ -51,7 +52,9 @@ def route(method, target):
         return None
     if 'limit' in query and not (re.fullmatch(r'[0-9]{1,2}', query['limit'][0]) and 1 <= int(query['limit'][0]) <= 50):
         return None
-    if 'before' in query and not re.fullmatch(r'[0-9]{1,12}', query['before'][0]):
+    # txs: an L2 height; activity: the "time.height.tx_index" cursor it returned.
+    before_re = r'[0-9]{1,20}(?:\.[0-9]{1,20}){0,2}' if path.endswith('/activity') else r'[0-9]{1,12}'
+    if 'before' in query and not re.fullmatch(before_re, query['before'][0]):
         return None
     return kind
 

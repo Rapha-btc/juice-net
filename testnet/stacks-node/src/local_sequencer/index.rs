@@ -31,6 +31,16 @@ pub const SCHEMA: &str = "
   CREATE INDEX IF NOT EXISTS addr_by_height ON addr(address, height DESC, tx_index DESC);
 ";
 
+/// A successful L2 withdrawal, for auto-claim.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Withdrawal {
+    pub height: u64,
+    pub sender: String,
+    pub kind: String,
+    pub withdrawal_id: u64,
+    pub amount: u128,
+}
+
 /// One indexed transaction, the JSON returned to wallets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -51,7 +61,83 @@ impl Index {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(SCHEMA)?;
         db.pragma_update(None, "synchronous", &"FULL")?;
+        // L2 block production time (unix secs); additive, no wipe.
+        if let Err(e) = db.execute("ALTER TABLE blocks ADD COLUMN time INTEGER", []) {
+            if !e.to_string().contains("duplicate column") {
+                return Err(e);
+            }
+        }
         Ok(Index { db })
+    }
+
+    /// Set a block's production time (live: now; back-fill: its slot time).
+    pub fn set_time(&self, height: u64, time: u64) -> rusqlite::Result<()> {
+        self.db.execute("UPDATE blocks SET time=?2 WHERE height=?1", params![height as i64, time as i64])?;
+        Ok(())
+    }
+
+    pub fn has_time(&self, height: u64) -> rusqlite::Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT time IS NOT NULL FROM blocks WHERE height=?1", [height as i64], |r| r.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Block time, or an estimate from the nearest timed block above it
+    /// (blocks every 500 ms) while back-fill hasn't reached it.
+    pub fn time_of(&self, height: u64) -> rusqlite::Result<Option<u64>> {
+        let exact: Option<Option<i64>> = self
+            .db
+            .query_row("SELECT time FROM blocks WHERE height=?1", [height as i64], |r| r.get(0))
+            .optional()?;
+        if let Some(Some(t)) = exact {
+            return Ok(Some(t as u64));
+        }
+        let near: Option<(i64, i64)> = self
+            .db
+            .query_row(
+                "SELECT height, time FROM blocks WHERE height>?1 AND time IS NOT NULL ORDER BY height LIMIT 1",
+                [height as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(near.map(|(h, t)| (t as u64).saturating_sub(((h as u64 - height) / 2) as u64)))
+    }
+
+    /// Rows of one address strictly before (height, tx_index), newest first,
+    /// each with its block time ("time", exact or estimated).
+    pub fn address_rows_before(&self, address: &str, before: (u64, u32), limit: u32) -> rusqlite::Result<Vec<Json>> {
+        let mut st = self.db.prepare(
+            "SELECT t.body FROM addr a JOIN txs t ON t.txid=a.txid AND t.height=a.height
+             WHERE a.address=?1 AND (a.height<?2 OR (a.height=?2 AND a.tx_index<?3))
+             ORDER BY a.height DESC, a.tx_index DESC LIMIT ?4",
+        )?;
+        let rows: Vec<Json> = st
+            .query_map(params![address, before.0.min(i64::MAX as u64) as i64, before.1, limit], |r| r.get::<_, String>(0))?
+            .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok()))
+            .collect();
+        Ok(rows.into_iter().map(|r| self.with_time(r)).collect())
+    }
+
+    /// Credited L2 deposit rows by L1 txid (0x-prefixed lowercase).
+    pub fn deposit_row(&self, l1_txid: &str) -> rusqlite::Result<Option<Json>> {
+        let body: Option<String> = self
+            .db
+            .query_row("SELECT body FROM txs WHERE txid=?1 AND body LIKE '%\"deposit\"%' ORDER BY height DESC LIMIT 1", [l1_txid], |r| r.get(0))
+            .optional()?;
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()).map(|r| self.with_time(r)))
+    }
+
+    fn with_time(&self, mut r: Json) -> Json {
+        if r.get("time").and_then(|t| t.as_u64()).is_none() {
+            if let Some(h) = r["height"].as_u64() {
+                if let Ok(Some(t)) = self.time_of(h) {
+                    r["time"] = json!(t);
+                }
+            }
+        }
+        r
     }
 
     /// Record a canonical block. Idempotent; a different block at an indexed
@@ -121,11 +207,44 @@ impl Index {
             "SELECT t.body FROM addr a JOIN txs t ON t.txid=a.txid AND t.height=a.height
              WHERE a.address=?1 AND a.height<?2 ORDER BY a.height DESC, a.tx_index DESC LIMIT ?3",
         )?;
-        let rows = st
+        let rows: Vec<Json> = st
             .query_map(params![address, before, limit.min(50)], |r| r.get::<_, String>(0))?
             .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok()))
             .collect();
-        Ok(rows)
+        Ok(rows.into_iter().map(|r| self.with_time(r)).collect())
+    }
+
+    /// Successful withdrawals strictly above `after`, ascending, at most `limit`
+    /// txs. Returns them plus the height scanned up to (the index tip when the
+    /// page wasn't full, else just below the last row's height so a partially
+    /// read height is read again; dedupe is the caller's job).
+    pub fn withdrawals_after(&self, after: u64, limit: u32) -> rusqlite::Result<(Vec<Withdrawal>, u64)> {
+        let mut st = self.db.prepare(
+            "SELECT height, body FROM txs WHERE height>?1 AND body LIKE '%\"withdrawals\"%' ORDER BY height, tx_index LIMIT ?2",
+        )?;
+        let rows: Vec<(i64, String)> = st
+            .query_map(params![after as i64, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let full = rows.len() as u32 == limit;
+        let mut out = vec![];
+        let mut last = after;
+        for (h, body) in &rows {
+            last = *h as u64;
+            let j: Json = match serde_json::from_str(body) { Ok(j) => j, Err(_) => continue };
+            if j["status"] != "success" { continue; }
+            let sender = j["sender"].as_str().unwrap_or("").to_string();
+            for w in j["withdrawals"].as_array().cloned().unwrap_or_default() {
+                out.push(Withdrawal {
+                    height: *h as u64,
+                    sender: sender.clone(),
+                    kind: w["type"].as_str().unwrap_or("").to_string(),
+                    withdrawal_id: w["withdrawal_id"].as_u64().unwrap_or(0),
+                    amount: w["amount"].as_str().and_then(|a| a.parse().ok()).unwrap_or(0),
+                });
+            }
+        }
+        let scanned = if full { last.saturating_sub(1).max(after) } else { self.tip()?.map(|t| t.0).unwrap_or(after).max(last) };
+        Ok((out, scanned))
     }
 
     pub fn tx(&self, txid: &str) -> rusqlite::Result<Option<Json>> {
@@ -133,7 +252,7 @@ impl Index {
             .db
             .query_row("SELECT body FROM txs WHERE txid=?1 ORDER BY height DESC LIMIT 1", [txid], |r| r.get(0))
             .optional()?;
-        Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+        Ok(body.and_then(|b| serde_json::from_str(&b).ok()).map(|r| self.with_time(r)))
     }
 }
 
@@ -235,13 +354,36 @@ pub fn describe(tx: &StacksTransaction, tx_index: u32, height: u64, block_id: &s
     Row { txid, tx_index, body, addresses }
 }
 
+/// An L1 deposit credited in this L2 block (burn op). txid = the L1 txid.
+/// TODO(ft/nft): only STX deposits are described.
+fn deposit_row(op: &stacks::chainstate::burn::operations::BlockstackOperationType, tx_index: u32, height: u64, block_id: &str) -> Option<Row> {
+    use stacks::chainstate::burn::operations::BlockstackOperationType as Op;
+    match op {
+        Op::DepositStx(d) => {
+            let txid = format!("0x{}", d.txid);
+            let who = d.sender.to_string();
+            Some(Row {
+                txid: txid.clone(),
+                tx_index,
+                addresses: vec![who.clone()],
+                body: json!({
+                    "txid": txid, "height": height, "block_id": format!("0x{}", block_id), "tx_index": tx_index,
+                    "type": "deposit", "asset": "stx", "sender": who, "recipient": who,
+                    "amount": d.amount.to_string(), "fee": "0", "status": "success",
+                }),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Rows for a block processed live (with receipts).
 pub fn rows_from_receipts(height: u64, block_id: &str, receipts: &[StacksTransactionReceipt]) -> Vec<Row> {
     receipts
         .iter()
         .filter_map(|r| match &r.transaction {
             TransactionOrigin::Stacks(tx) => Some(describe(tx, r.tx_index, height, block_id, Some(r))),
-            TransactionOrigin::Burn(_) => None,
+            TransactionOrigin::Burn(op) => deposit_row(op, r.tx_index, height, block_id),
         })
         .collect()
 }
@@ -293,8 +435,15 @@ pub fn handle() -> Option<Arc<Mutex<Index>>> {
 /// Hook from the event dispatcher: never fails the node, only logs.
 pub fn record_live(height: u64, block_id: &str, parent: &str, receipts: &[StacksTransactionReceipt]) {
     if let Some(i) = handle() {
-        let rows = rows_from_receipts(height, block_id, receipts);
-        if let Err(e) = i.lock().unwrap().record(height, block_id, parent, &rows, "live") {
+        let mut rows = rows_from_receipts(height, block_id, receipts);
+        // Wall-clock time of recording = the block's production time (live
+        // blocks are recorded within milliseconds of being made, every 500 ms).
+        let now = stacks::util::get_epoch_time_secs();
+        for r in rows.iter_mut() {
+            r.body["time"] = json!(now);
+        }
+        let mut i = i.lock().unwrap();
+        if let Err(e) = i.record(height, block_id, parent, &rows, "live").and_then(|_| i.set_time(height, now)) {
             warn!("Juice index: failed to record L2 height {}: {}", height, e);
         }
     }
@@ -314,8 +463,35 @@ fn principal_ok(p: &str) -> bool {
 
 /// GET /v2/juice/address/{principal}/txs?limit=&before= and GET /v2/juice/tx/{txid}.
 pub fn answer(index: &Index, path: &str, query: &str) -> (u16, Json) {
+    answer_with(index, None, path, query)
+}
+
+/// Same, plus GET /v2/juice/address/{principal}/activity?limit=&before=
+/// (needs the sequencer journal for deposits/batches/claims; L2-only without).
+pub fn answer_with(index: &Index, journal: Option<&super::activity::Journal>, path: &str, query: &str) -> (u16, Json) {
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match parts.as_slice() {
+        ["v2", "juice", "address", principal, "activity"] if principal_ok(principal) => {
+            let mut limit = 20u32;
+            let mut before = super::activity::TOP;
+            for kv in query.split('&').filter(|s| !s.is_empty()) {
+                match kv.split_once('=') {
+                    Some(("limit", v)) => match v.parse::<u32>() {
+                        Ok(n) if (1..=50).contains(&n) => limit = n,
+                        _ => return (400, json!({"error": "limit must be 1..50"})),
+                    },
+                    Some(("before", v)) => match super::activity::parse_cursor(v) {
+                        Some(k) => before = k,
+                        None => return (400, json!({"error": "before must be a cursor from next_before"})),
+                    },
+                    _ => return (400, json!({"error": "unknown query parameter"})),
+                }
+            }
+            match super::activity::activity(index, journal, principal, limit, before) {
+                Ok(v) => (200, v),
+                Err(_) => (500, json!({"error": "index read failed"})),
+            }
+        }
         ["v2", "juice", "address", principal, "txs"] if principal_ok(principal) => {
             let mut limit = 50u32;
             let mut before = None;
@@ -353,8 +529,9 @@ pub fn answer(index: &Index, path: &str, query: &str) -> (u16, Json) {
     }
 }
 
-/// Serve the read-only index on `bind:port` (own thread, own read connection).
-pub fn serve(path: std::path::PathBuf, bind: &str, port: u16) {
+/// Serve the read-only index on `bind:port` (own thread, own read connection;
+/// the sequencer journal is opened read-only per activity request).
+pub fn serve(path: std::path::PathBuf, journal: Option<std::path::PathBuf>, bind: &str, port: u16) {
     use warp::Filter;
     let bind_ip: std::net::IpAddr = bind.parse().expect("index bind address");
     std::thread::Builder::new()
@@ -371,7 +548,14 @@ pub fn serve(path: std::path::PathBuf, bind: &str, port: u16) {
                 .and(warp::path::full())
                 .and(warp::query::raw().or(warp::any().map(String::new)).unify())
                 .map(move |p: warp::path::FullPath, q: String| {
-                    let (code, body) = answer(&reader.lock().unwrap(), p.as_str(), &q);
+                    let j = journal.as_ref().filter(|_| p.as_str().ends_with("/activity")).and_then(|jp| {
+                        Connection::open_with_flags(jp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()
+                    });
+                    if let Some(c) = &j {
+                        let _ = c.busy_timeout(std::time::Duration::from_secs(2));
+                    }
+                    let jr = j.as_ref().map(|db| super::activity::Journal { db });
+                    let (code, body) = answer_with(&reader.lock().unwrap(), jr.as_ref(), p.as_str(), &q);
                     warp::reply::with_status(
                         warp::reply::json(&body),
                         warp::http::StatusCode::from_u16(code).unwrap_or(warp::http::StatusCode::INTERNAL_SERVER_ERROR),
@@ -499,7 +683,11 @@ pub fn spawn_backfill(config: crate::Config, running: Arc<std::sync::atomic::Ato
                     Some(i) => i,
                     None => return,
                 };
-                if idx.lock().unwrap().has_height(height).unwrap_or(false) {
+                let (indexed, timed) = {
+                    let i = idx.lock().unwrap();
+                    (i.has_height(height).unwrap_or(false), i.has_time(height).unwrap_or(false))
+                };
+                if indexed && timed {
                     continue;
                 }
                 let block_id = match chainstate.index_conn().ok().and_then(|c| c.get_ancestor_block_hash(height, &tip_id).ok().flatten()) {
@@ -510,6 +698,11 @@ pub fn spawn_backfill(config: crate::Config, running: Arc<std::sync::atomic::Ato
                     Ok(Some(i)) => i,
                     _ => continue,
                 };
+                // The slot's virtual burn time = when the sequencer made it.
+                if indexed {
+                    let _ = idx.lock().unwrap().set_time(height, info.burn_header_timestamp);
+                    continue;
+                }
                 let block = match StacksChainState::load_block(&chainstate.blocks_path, &info.consensus_hash, &info.anchored_header.block_hash()) {
                     Ok(Some(b)) => b,
                     _ => continue,
@@ -531,7 +724,11 @@ pub fn spawn_backfill(config: crate::Config, running: Arc<std::sync::atomic::Ato
                     }
                 };
                 let rows = rows_from_block(height, &block_id.to_string(), &block, &in_tree);
-                if let Err(e) = idx.lock().unwrap().record(height, &block_id.to_string(), &parent, &rows, "backfill") {
+                let written = {
+                    let mut i = idx.lock().unwrap();
+                    i.record(height, &block_id.to_string(), &parent, &rows, "backfill").and_then(|_| i.set_time(height, info.burn_header_timestamp))
+                };
+                if let Err(e) = written {
                     warn!("Juice index back-fill: height {}: {}", height, e);
                     continue;
                 }
@@ -551,6 +748,7 @@ pub fn start(config: &crate::Config, running: Arc<std::sync::atomic::AtomicBool>
     init(&path);
     let bind = if super::isolated_container() { "0.0.0.0" } else { "127.0.0.1" };
     let port: u16 = std::env::var("JUICE_INDEX_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(30446);
-    serve(path, bind, port);
+    let journal = Path::new(&config.node.working_dir).join("juice-sequencer.sqlite");
+    serve(path, journal.exists().then(|| journal), bind, port);
     spawn_backfill(config.clone(), running);
 }

@@ -313,6 +313,55 @@ success|abort_by_response|abort_by_post_condition|unknown, type: transfer|withdr
 recipient?, amount?, memo?, contract?, function?, withdrawals?: [{type, withdrawal_id, amount, nft_id?, asset_contract?}]}`.
 Amounts and fees are strings in uSTX.
 
+- `GET /v2/juice/address/{principal}/activity?limit=1..50&before=<cursor>` (default
+  limit 20): ONE newest-first list for wallets, each item self-contained with its
+  final status. `kind`: `deposit` (L1 txid/height/time, `confirmations`/`required`,
+  `credited_height`), `send` / `receive` (txid, height, tx_index, time,
+  counterparty, amount, fee, status), `withdrawal` (L2 tx, `withdrawal_id`,
+  `batch {id, l2_from, l2_to, commit_stacks_height, commit_txid, commit_burn_height}`,
+  `challenge_ends_burn`, `burn_height`, `state` waiting-batch / challenge / ready /
+  claiming / claimed / revoked / failed, `claim_txid`), `call`. Order (time, L2
+  height, tx_index); `next_before` = `"time.height.tx_index"` cursor. Deposits,
+  batches and claims come from the sequencer journal (opened read-only).
+- Every tx row now has `time` (unix seconds, the L2 block's production time;
+  back-filled blocks use their slot time).
+
+## Auto-claim + daily fee sweep (feat/auto-claim)
+
+Every L2 STX withdrawal is paid out on L1 by the sequencer itself: once its
+block is in a confirmed batch, the root is registered on the bridge and the
+challenge window has passed, the committer thread signs `withdraw-stx` with the
+L1 miner key (`JUICE_L1_KEY_FILE`). The bridge pays the withdrawal's own
+recipient; the miner only pays the fee. Rules: nothing while the bridge is
+paused; over the daily cap = retry in an hour; at most one claim per Stacks
+block; ONE outbox for batches and claims (one nonce owner, signed bytes fsynced
+before broadcast, identical bytes on retry; a rejected claim is dropped and
+retried, never blocking batches); `is-leaf-spent` is checked before signing and
+the `claims` table never resets a key. Repeated failures (3+) log `JUICE-ALERT`.
+FT/NFT withdrawals: not auto-claimed yet (TODO); STX only.
+
+Fee sweep: the L2 block producer (`JUICE_NODE_KEY_FILE`) collects L2 fees. Every
+`JUICE_FEE_SWEEP_SECS`, if its L2 balance ≥ `JUICE_FEE_SWEEP_MIN`, it withdraws
+(balance − `JUICE_L2_FEE`) on L2 (nonce = account nonce + 1, after its next
+coinbase; retried up to 40 times). Auto-claim pays it on L1 to the producer's
+own address, then the claimed amount minus `JUICE_FORWARD_FEE` is sent on L1
+to `JUICE_TREASURY`, signed by the same key.
+
+| env | default | |
+|---|---|---|
+| `JUICE_AUTO_CLAIM` | `1` | `0` disables auto-claim and the sweep |
+| `JUICE_CLAIM_FEE_FLOOR` / `JUICE_CLAIM_FEE_CAP` | `10000` / `100000` | uSTX per claim tx |
+| `JUICE_FEE_SWEEP_SECS` | `86400` | sweep cadence |
+| `JUICE_FEE_SWEEP_MIN` | `1000000` | min L2 producer balance (1 STX) |
+| `JUICE_L2_FEE` | `400` | L2 fee of the sweep withdraw |
+| `JUICE_FORWARD_FEE` | `10000` | L1 fee of the treasury forward |
+| `JUICE_TREASURY` | `SPV9K21TBFAK4KNRJXF5DFP8N7W46G4V9RCJDC22` | chavita.btc |
+
+**Cost:** ≈ 0.01 STX per claim (fee floor 10,000 uSTX), paid by the L1 miner
+wallet `SP14DAV3ECWXAK5HXXY1XMF315EJTQE58CPQGAY12` (same wallet as batch
+commits). Monitor its balance and alert when it is **< 2 STX**. The daily
+forward costs the producer 0.01 STX on L1.
+
 ### Upgrade on the juice box (no data wipe)
 1. `docker pull ghcr.io/rapha-btc/juice-net:<tag>` and check the digest. Set that image for all
    three services in `/opt/juice-net/docker-compose.yml`, and add
