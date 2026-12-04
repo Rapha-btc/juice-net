@@ -690,3 +690,29 @@ Migration: v2 is a new contract → new `JUICE_BRIDGE`, fresh data dir, new
 checkpoint just before its deploy, new `JUICE_BRIDGE_SOURCE_SHA256`; wallets keep
 the same proof call but must read the batch root from `withdrawal_root` (already
 what they pass) and treat a missing `batch` as "waiting for L1 commit".
+
+### Reorg safety (feat/reorg-safety)
+
+Two parts, both reusing the inherited machinery where it exists.
+
+**1. Deposits follow Stacks/Bitcoin forks (fork-following instead of halting).**
+- Lineage: every credited deposit now records the released L1 block it came from (`deposits.l1_height/l1_hash`), and every batch receipt its L1 height (`batches.receipt_l1_height`). Additive migrations; `meta.lineage_from` marks where lineage starts (older deposits can't be followed: a reorg reaching them halts).
+- An L1 reorg below the released boundary that orphans **no** credited deposit and no receipt is followed silently: the released cursor moves back and the new branch is released normally (previously: durable halt). Orphaned batch receipts un-settle their batch; the committer reposts if it doesn't land again.
+- An L1 reorg orphaning a **credited** deposit, with `JUICE_REORG_REWIND=1`: the journal writes a `rewinds` record (the explicit authorization to re-mine heights ≥ the L2 floor), deletes the orphaned deposits, un-assigns deposits from the orphaned slots (they're credited again), drops slots ≥ the first slot that credited an orphaned deposit and the L2 proposals anchored there, bumps the virtual slot **generation**, and sets a catch-up target past the old tip.
+- **Reused, not new:** the slot thread extends the new slot fork past the old tip with empty slots. The inherited `DBBurnchainIndexer` (canonical = highest height; `process_reorg` flips `is_canonical`) and `find_chain_reorg` → coordinator then re-process sortitions on the new fork, exactly as Hiro's node followed an L1 fork when its burnchain *was* L1. L2 blocks anchored on orphaned slots fall off the canonical chain; their transactions are re-mined from the mempool on the new fork (those spending a vanished deposit fail).
+- **New:** lineage, the journaled rewind, generation-aware slot hashes (gen 0 byte-identical to the old scheme), parent hash read from the journal, `take_staged` (a proposal built on an orphaned slot is never slotted), and replacement of an *unslotted* proposal only at heights ≥ the rewind floor.
+- **Halts** (with a `JUICE-ALERT` line and optional webhook) instead of rewinding when:
+  - the rewind would cross any posted batch (settled, or signed and possibly landing);
+  - it exceeds `JUICE_REORG_MAX_L1_BLOCKS` (default 144) or `JUICE_REORG_MAX_SLOTS` (default 2400);
+  - it reaches pre-lineage deposits, or changes the checkpoint;
+  - `JUICE_REORG_REWIND` is off (the default).
+
+**2. Dropped batch posts are reposted.**
+- The outbox now records the batch's L1 target (height and id-header-hash). On each tick the committer reads its account nonce and the bridge's `last-l2-to` and decides (`outbox_action`):
+  - **Landed** (bridge holds the range): wait for the receipt, never repost.
+  - **Dropped** (nonce consumed, range not recorded): mark the batch dropped, alert, and post a fresh batch from `settled_to+1` against the current target with a fresh nonce.
+  - **Replace** (not mined, target block orphaned): same, but the new tx reuses the nonce with fee ≥ old × 1.25 (`meta.rbf_min_fee`).
+  - Otherwise rebroadcast the identical bytes, as before.
+- The bridge's non-overlapping ranges and spend-once leaves keep a late-landing original from double-paying.
+
+**Not verified here:** the node-level path (indexer reorg to the new slot fork, sortition re-processing, mempool re-mining) has no end-to-end test in this change. Rehearse it locally before setting `JUICE_REORG_REWIND=1` on the juice box. Store-level and committer decision tests cover the journal behavior.

@@ -125,6 +125,18 @@ pub fn start(
             while running.load(Ordering::SeqCst) {
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
                 let healthy = state.lock().unwrap().healthy().is_ok();
+                // After an L2 rewind: extend the new slot fork past the orphaned
+                // tip at once (empty slots), so the inherited burnchain indexer
+                // reorgs to it and the coordinator re-processes sortitions.
+                if healthy && state.lock().unwrap().catchup_pending().unwrap_or(false) {
+                    while running.load(Ordering::SeqCst)
+                        && state.lock().unwrap().catchup_pending().unwrap_or(false)
+                    {
+                        slots.next_empty_slot();
+                    }
+                    deadline = Instant::now() + period;
+                    continue;
+                }
                 // Batched settlement: L2 never waits for L1 posting of EMPTY
                 // blocks. The brake bounds only accepted blocks that carry
                 // withdrawals and aren't in a confirmed batch yet.

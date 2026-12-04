@@ -34,9 +34,57 @@ pub struct Commit {
     pub hash: String,
     pub root: String,
 }
+/// L1 reorg handling (deliberately NOT part of `Policy`, so enabling it never
+/// looks like a policy change on an existing journal).
+///
+/// - A reorg below the released boundary that orphans NO credited deposit and
+///   NO batch receipt is always followed: the released cursor moves back and the
+///   new branch is released normally. No L2 change.
+/// - A reorg that orphans a credited deposit rewinds L2 only when `rewind` is
+///   on (JUICE_REORG_REWIND=1); otherwise it halts as before. The rewind reuses
+///   the inherited burnchain machinery: the virtual slot chain is forked at the
+///   first slot that credited an orphaned deposit and the new fork is extended
+///   past the old tip, so the DB burnchain indexer reorgs to it and the
+///   coordinator re-processes sortitions; L2 blocks anchored on the orphaned
+///   slots fall off the canonical chain and their transactions are re-mined
+///   from the mempool on the new fork.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReorgConfig {
+    pub rewind: bool,
+    /// Max orphaned released L1 blocks handled automatically (beyond: halt).
+    pub max_l1_depth: u64,
+    /// Max virtual slots one rewind may undo (beyond: halt).
+    pub max_slots: u64,
+}
+impl ReorgConfig {
+    pub fn from_env() -> Self {
+        let n = |k: &str, d: &str| -> u64 {
+            std::env::var(k)
+                .unwrap_or(d.into())
+                .parse()
+                .unwrap_or_else(|_| panic!("Invalid {}", k))
+        };
+        Self {
+            rewind: std::env::var("JUICE_REORG_REWIND").as_deref() == Ok("1"),
+            max_l1_depth: n("JUICE_REORG_MAX_L1_BLOCKS", "144"),
+            max_slots: n("JUICE_REORG_MAX_SLOTS", "2400"),
+        }
+    }
+}
+/// One journaled L2 rewind (the explicit authorization to re-mine heights).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Rewind {
+    pub l1_height: u64,
+    pub from_slot: u64,
+    pub old_last_slot: u64,
+    pub l2_floor: u64,
+    pub generation: u64,
+    pub orphaned_deposits: Vec<String>,
+}
 pub struct Store {
     pub db: Connection,
     pub policy: Policy,
+    pub reorg: ReorgConfig,
     _lock: std::fs::File,
 }
 impl Store {
@@ -61,7 +109,23 @@ impl Store {
           CREATE TABLE IF NOT EXISTS proposals(height INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, body TEXT NOT NULL, slot INTEGER, confirmed INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS candidates(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, l2_from INTEGER NOT NULL, l2_to INTEGER NOT NULL, tip TEXT NOT NULL, root TEXT NOT NULL, bottom TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, l1_id INTEGER);")?;
+          CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, l2_from INTEGER NOT NULL, l2_to INTEGER NOT NULL, tip TEXT NOT NULL, root TEXT NOT NULL, bottom TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, l1_id INTEGER);
+          CREATE TABLE IF NOT EXISTS rewinds(id INTEGER PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL);")?;
+        // Additive migrations (existing journals keep working): deposit lineage
+        // (the released L1 block that credited it), batch receipt L1 height,
+        // batch status (0 live, 2 dropped).
+        for sql in [
+            "ALTER TABLE deposits ADD COLUMN l1_height INTEGER",
+            "ALTER TABLE deposits ADD COLUMN l1_hash TEXT",
+            "ALTER TABLE batches ADD COLUMN receipt_l1_height INTEGER",
+            "ALTER TABLE batches ADD COLUMN status INTEGER NOT NULL DEFAULT 0",
+        ] {
+            if let Err(e) = db.execute(sql, []) {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(e.into());
+                }
+            }
+        }
         let encoded = serde_json::to_string(&policy)?;
         let old: Option<String> = db
             .query_row("SELECT v FROM meta WHERE k='policy'", [], |r| r.get(0))
@@ -79,9 +143,16 @@ impl Store {
             "INSERT OR IGNORE INTO meta VALUES ('released',?1)",
             [policy.start_height.to_string()],
         )?;
+        // Deposits credited before lineage tracking existed have no L1 height:
+        // a reorg reaching at or below this boundary cannot be followed safely.
+        db.execute(
+            "INSERT OR IGNORE INTO meta SELECT 'lineage_from', v FROM meta WHERE k='released'",
+            [],
+        )?;
         Ok(Self {
             db,
             policy,
+            reorg: ReorgConfig::from_env(),
             _lock: lock,
         })
     }
@@ -293,12 +364,30 @@ impl Store {
                 return Ok(());
             }
         }
-        let released = self.released()?;
+        let mut released = self.released()?;
+        if height <= released && height <= self.policy.start_height + 1 && parent != self.policy.start_hash {
+            self.halt("L1 reorg changed the trusted checkpoint; operator recovery required")?;
+            return Err("Checkpoint fork: sequencer halted".into());
+        }
         if height <= released {
-            self.halt(
-                "L1 reorg crossed the released deposit/commit boundary; operator recovery required",
-            )?;
-            return Err("Deep L1 reorg: sequencer halted".into());
+            // Parent must be the stored common ancestor, else the branch is
+            // being delivered out of order: wait for a replay, don't guess.
+            let parent_height = height.checked_sub(1).ok_or("Invalid L1 height")?;
+            let ancestor: Option<String> = if parent_height == self.policy.start_height {
+                Some(self.policy.start_hash.clone())
+            } else {
+                self.db
+                    .query_row("SELECT hash FROM l1 WHERE height=?1", [parent_height], |r| r.get(0))
+                    .optional()?
+            };
+            if ancestor.as_deref() != Some(&parent) {
+                return Err(
+                    "L1 reorg branch does not attach to a known ancestor: replay the canonical branch from the fork point"
+                        .into(),
+                );
+            }
+            self.follow_l1_reorg(height)?;
+            released = self.released()?;
         }
         let parent_height = height.checked_sub(1).ok_or("Invalid L1 height")?;
         let expected: Option<String> = if parent_height == self.policy.start_height {
@@ -340,8 +429,8 @@ impl Store {
                 if deposit(&event, &contract) {
                     let id = format!("{}:{}", event.txid, event.event_index);
                     tx.execute(
-                        "INSERT OR IGNORE INTO deposits(id,body) VALUES (?1,?2)",
-                        params![id, serde_json::to_string(&event)?],
+                        "INSERT OR IGNORE INTO deposits(id,body,l1_height,l1_hash) VALUES (?1,?2,?3,?4)",
+                        params![id, serde_json::to_string(&event)?, h, b.index_block_hash.to_string()],
                     )?;
                 }
                 // Batch receipt (juice-net-bridge-v2): a successful print from OUR
@@ -356,15 +445,15 @@ impl Store {
                             if let Some((from, to, tip, root, l1_id)) = batch_receipt(&ce.value) {
                                 let id: Option<u64> = tx
                                     .query_row(
-                                        "SELECT id FROM batches WHERE l2_from=?1 AND l2_to=?2 AND tip=?3 AND root=?4 AND confirmed=0 ORDER BY id LIMIT 1",
+                                        "SELECT id FROM batches WHERE l2_from=?1 AND l2_to=?2 AND tip=?3 AND root=?4 AND confirmed=0 ORDER BY status, id LIMIT 1",
                                         params![from, to, tip, root],
                                         |r| r.get(0),
                                     )
                                     .optional()?;
                                 if let Some(id) = id {
                                     tx.execute(
-                                        "UPDATE batches SET confirmed=1, l1_id=?2 WHERE id=?1",
-                                        params![id, l1_id],
+                                        "UPDATE batches SET confirmed=1, l1_id=?2, receipt_l1_height=?3, status=0 WHERE id=?1",
+                                        params![id, l1_id, h],
                                     )?;
                                     tx.execute(
                                         "UPDATE proposals SET confirmed=1 WHERE height BETWEEN ?1 AND ?2",
@@ -433,6 +522,208 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// An L1 reorg orphaned released blocks [height, released]. Follow it
+    /// (journal-only, or with an L2 rewind) or halt; see `ReorgConfig`.
+    pub fn follow_l1_reorg(&mut self, height: u64) -> Result<()> {
+        let released = self.released()?;
+        let depth = released + 1 - height;
+        let fail = |s: &Self, why: String| -> Result<()> {
+            alert(&format!("halt: {}", why));
+            s.halt(&why)?;
+            Err(why.into())
+        };
+        if depth > self.reorg.max_l1_depth {
+            return fail(self, format!(
+                "L1 reorg orphaned {} released blocks (limit {}); operator recovery required",
+                depth, self.reorg.max_l1_depth
+            ));
+        }
+        if height <= self.meta_u64("lineage_from", 0)? {
+            return fail(self, "L1 reorg reaches deposits credited before lineage tracking; operator recovery required".into());
+        }
+        // Deposits credited from the orphaned blocks.
+        let orphaned: Vec<(String, Option<u64>)> = {
+            let mut q = self.db.prepare(
+                "SELECT id, slot FROM deposits WHERE l1_height>=?1 ORDER BY rowid",
+            )?;
+            let rows = q
+                .query_map([height], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let first_slot = orphaned.iter().filter_map(|(_, s)| *s).min();
+        // Batch receipts seen in the orphaned blocks: the batch is no longer
+        // settled on L1. Its tx is usually re-mined on the new branch (then the
+        // receipt is seen again); otherwise the committer reposts it.
+        let unreceipted: Vec<(u64, u64, u64)> = {
+            let mut q = self.db.prepare(
+                "SELECT id,l2_from,l2_to FROM batches WHERE confirmed=1 AND receipt_l1_height>=?1",
+            )?;
+            let rows = q
+                .query_map([height], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut plan: Option<Rewind> = None;
+        if let Some(from_slot) = first_slot {
+            if !self.reorg.rewind {
+                return fail(self, "L1 reorg orphaned a credited deposit and JUICE_REORG_REWIND is off; operator recovery required".into());
+            }
+            let old_last_slot = self.last_slot()?;
+            if old_last_slot + 1 - from_slot > self.reorg.max_slots {
+                return fail(self, format!(
+                    "L2 rewind of {} slots exceeds JUICE_REORG_MAX_SLOTS; operator recovery required",
+                    old_last_slot + 1 - from_slot
+                ));
+            }
+            // L2 blocks anchored at/after the fork slot are orphaned on L2.
+            let l2_floor: Option<u64> = self.db.query_row(
+                "SELECT MIN(height) FROM proposals WHERE slot>=?1",
+                [from_slot],
+                |r| r.get(0),
+            )?;
+            let l2_floor = l2_floor.unwrap_or(self.slotted_tip()? + 1);
+            // Never undo anything a batch committed (settled, or possibly about to
+            // be: a posted batch's tx may still land and make orphaned withdrawal
+            // roots claimable).
+            let covered: Option<u64> = self.db.query_row(
+                "SELECT MAX(l2_to) FROM batches WHERE status<>2",
+                [],
+                |r| r.get(0),
+            )?;
+            if covered.map(|c| c >= l2_floor).unwrap_or(false) {
+                return fail(self, format!(
+                    "L2 rewind to height {} would cross a posted batch (covers up to {}); operator recovery required (pause the bridge)",
+                    l2_floor, covered.unwrap()
+                ));
+            }
+            plan = Some(Rewind {
+                l1_height: height,
+                from_slot,
+                old_last_slot,
+                l2_floor,
+                generation: self.meta_u64("slot_gen", 0)? + 1,
+                orphaned_deposits: orphaned.iter().map(|(id, _)| id.clone()).collect(),
+            });
+        }
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM deposits WHERE l1_height>=?1", [height])?;
+        for (id, from, to) in &unreceipted {
+            tx.execute("UPDATE batches SET confirmed=0, receipt_l1_height=NULL WHERE id=?1", [id])?;
+            tx.execute(
+                "UPDATE proposals SET confirmed=0 WHERE height BETWEEN ?1 AND ?2",
+                params![from, to],
+            )?;
+        }
+        if !unreceipted.is_empty() {
+            let settled: Option<u64> =
+                tx.query_row("SELECT MAX(l2_to) FROM batches WHERE confirmed=1", [], |r| r.get(0))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO meta VALUES ('settled_to',?1)",
+                [settled.unwrap_or(0).to_string()],
+            )?;
+        }
+        if let Some(r) = &plan {
+            // Explicit, journaled authorization for re-mining heights >= l2_floor.
+            tx.execute(
+                "INSERT INTO rewinds(body,created) VALUES (?1,?2)",
+                params![serde_json::to_string(r)?, stacks::util::get_epoch_time_secs()],
+            )?;
+            // Deposits credited in orphaned slots but NOT orphaned on L1 are
+            // credited again on the new fork.
+            tx.execute("UPDATE deposits SET slot=NULL WHERE slot>=?1", [r.from_slot])?;
+            tx.execute("DELETE FROM slots WHERE height>=?1", [r.from_slot])?;
+            tx.execute("DELETE FROM proposals WHERE height>=?1 OR slot IS NULL", [r.l2_floor])?;
+            for (k, v) in [
+                ("slot_gen", r.generation),
+                ("rewind_floor", r.l2_floor),
+                // The new fork must pass the old tip for the indexer to reorg.
+                ("catchup_to", r.old_last_slot + 1),
+            ] {
+                tx.execute("INSERT OR REPLACE INTO meta VALUES (?1,?2)", params![k, v.to_string()])?;
+            }
+        }
+        tx.execute("DELETE FROM l1 WHERE height>=?1", [height])?;
+        tx.execute(
+            "UPDATE meta SET v=?1 WHERE k='released'",
+            [(height - 1).to_string()],
+        )?;
+        tx.commit()?;
+        match &plan {
+            Some(r) => alert(&format!(
+                "L1 reorg at {} orphaned {} credited deposit(s): L2 rewound from slot {} (L2 height {}), new slot generation {}",
+                height, r.orphaned_deposits.len(), r.from_slot, r.l2_floor, r.generation
+            )),
+            None => warn!("Juice net: L1 reorg at {} ({} released blocks) followed without L2 change; {} batch receipt(s) orphaned", height, depth, unreceipted.len()),
+        }
+        Ok(())
+    }
+    pub fn rewinds(&self) -> Result<Vec<Rewind>> {
+        let mut q = self.db.prepare("SELECT body FROM rewinds ORDER BY id")?;
+        let rows = q
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter()
+            .map(|b| serde_json::from_str(b).map_err(Into::into))
+            .collect()
+    }
+    /// Slot generation for new virtual slot hashes (0 = the original scheme).
+    pub fn slot_generation(&self) -> Result<u64> {
+        self.meta_u64("slot_gen", 0)
+    }
+    /// After a rewind, slots to produce (without commits) until the new fork
+    /// passes the old tip; None when no catch-up is pending.
+    pub fn catchup_pending(&self) -> Result<bool> {
+        Ok(self.last_slot()? < self.meta_u64("catchup_to", 0)?)
+    }
+    /// The staged proposal, unless it was built on a slot that is not on the
+    /// journal's canonical slot chain (an orphaned fork after a rewind): such a
+    /// stale proposal and its body are dropped, never slotted.
+    pub fn take_staged(&mut self) -> Result<Option<Commit>> {
+        loop {
+            let c = match self.staged()? {
+                Some(c) => c,
+                None => return Ok(None),
+            };
+            let burn: Option<String> = self
+                .db
+                .query_row("SELECT body FROM candidates WHERE hash=?1", [&c.hash], |r| r.get::<_, String>(0))
+                .optional()?
+                .and_then(|b| serde_json::from_str::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("my_burn_hash").and_then(|h| h.as_str()).map(String::from));
+            let on_canonical = match burn {
+                None => true,
+                Some(h) => {
+                    let h = h.trim_start_matches("0x").to_ascii_lowercase();
+                    self.slot_hash_is_canonical(&h)?
+                }
+            };
+            if on_canonical {
+                return Ok(Some(c));
+            }
+            warn!("Juice net: dropping staged L2 proposal built on an orphaned slot"; "height" => c.height, "hash" => &c.hash);
+            let tx = self.db.transaction()?;
+            tx.execute("DELETE FROM proposals WHERE height=?1 AND slot IS NULL", [c.height])?;
+            tx.execute("DELETE FROM candidates WHERE hash=?1", [&c.hash])?;
+            tx.commit()?;
+        }
+    }
+    fn slot_hash_is_canonical(&self, hash: &str) -> Result<bool> {
+        if hash == stacks::util::hash::to_hex(&slot_hash(0, 0).0) {
+            return Ok(true);
+        }
+        let mut q = self.db.prepare("SELECT body FROM slots ORDER BY height DESC LIMIT ?1")?;
+        let rows = q
+            .query_map([self.reorg.max_slots.max(64)], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for b in rows {
+            let nb: NewBlock = serde_json::from_str(&b)?;
+            if nb.index_block_hash.to_string() == hash {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub fn has_proposal_at(&self, height: u64) -> Result<bool> {
         Ok(self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM proposals WHERE height=?1)",
@@ -452,7 +743,22 @@ impl Store {
             .optional()?;
         if let Some(old) = old {
             if serde_json::from_str::<Commit>(&old)? != *c {
-                return Err("Conflicting L2 proposal at durable height".into());
+                // Only an explicit journaled rewind authorizes a different body
+                // at a durable height, and only while it was never slotted.
+                let unslotted: bool = self.db.query_row(
+                    "SELECT slot IS NULL FROM proposals WHERE height=?1",
+                    [c.height],
+                    |r| r.get(0),
+                )?;
+                let floor = self.meta_u64("rewind_floor", u64::MAX)?;
+                if !(unslotted && c.height >= floor) {
+                    return Err("Conflicting L2 proposal at durable height".into());
+                }
+                warn!("Juice net: replacing unslotted proposal after rewind"; "height" => c.height);
+                self.db.execute(
+                    "UPDATE proposals SET hash=?2, body=?3 WHERE height=?1 AND slot IS NULL",
+                    params![c.height, c.hash, serde_json::to_string(c)?],
+                )?;
             }
             return Ok(());
         }
@@ -534,6 +840,30 @@ impl Store {
         }
         tx.commit()?;
         Ok(b)
+    }
+}
+/// Virtual slot hash: generation in bytes 0..8, slot height in bytes 24..32.
+/// Generation 0 is byte-identical to the original scheme, so existing journals
+/// and indexer databases are unchanged; a rewind bumps the generation so the
+/// new fork's slots never collide with the orphaned ones.
+pub fn slot_hash(generation: u64, height: u64) -> stacks::types::chainstate::StacksBlockId {
+    let mut out = [0u8; 32];
+    out[0..8].copy_from_slice(&generation.to_be_bytes());
+    out[24..32].copy_from_slice(&height.to_be_bytes());
+    stacks::types::chainstate::StacksBlockId(out)
+}
+/// Greppable alert line ("JUICE-ALERT") plus an optional webhook
+/// (JUICE_ALERT_WEBHOOK, JSON {"text": ...}); never blocks or fails the caller.
+pub fn alert(text: &str) {
+    error!("JUICE-ALERT {}", text);
+    if let Ok(url) = std::env::var("JUICE_ALERT_WEBHOOK") {
+        let body = serde_json::json!({ "text": format!("Juice net: {}", text) });
+        std::thread::spawn(move || {
+            let _ = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .and_then(|c| c.post(url).json(&body).send());
+        });
     }
 }
 /// (l2-from, l2-to, l2-tip hex, batch-root hex, batch-id) from a batch-commit print.
@@ -706,11 +1036,15 @@ mod tests {
     }
     #[test]
     fn deep_reorg_halts_durably_instead_of_unminting_spent_assets() {
+        // A credited deposit orphaned with rewind off: durable halt.
         let p = path();
         let mut s = Store::open(&p, policy()).unwrap();
-        for h in 1..=3 {
+        s.reorg.rewind = false;
+        s.ingest(block(1, 1, 0, vec![event(1)])).unwrap();
+        for h in 2..=3 {
             s.ingest(block(h, h as u8, h as u8 - 1, vec![])).unwrap();
         }
+        s.save_slot(block(1, 11, 0, vec![]), None).unwrap();
         assert!(s.ingest(block(1, 9, 0, vec![])).is_err());
         drop(s);
         let s = Store::open(&p, policy()).unwrap();
@@ -949,6 +1283,220 @@ mod tests {
         // a block without withdrawals, or the wrong root, has no batch proof
         assert!(s.batch_proof(3, &"00".repeat(32)).unwrap().is_none());
         assert!(s.batch_proof(4, &r(9).to_string()).unwrap().is_none());
+    }
+    // ---- reorg safety -----------------------------------------------------
+    fn follow(p: &std::path::Path, rewind: bool) -> Store {
+        let mut s = Store::open(p, policy()).unwrap();
+        s.reorg = ReorgConfig { rewind, max_l1_depth: 10, max_slots: 100 };
+        s
+    }
+    fn slotted(s: &Store) -> Vec<(String, Option<u64>)> {
+        let mut q = s.db.prepare("SELECT id,slot FROM deposits ORDER BY id").unwrap();
+        let rows = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows
+    }
+    /// L1 chain 1..=n (hash = height) with `dep` at height `at`.
+    fn chain(s: &mut Store, n: u64, at: Option<(u64, NewBlockTxEvent)>) {
+        for h in 1..=n {
+            let ev = match &at {
+                Some((x, e)) if *x == h => vec![e.clone()],
+                _ => vec![],
+            };
+            s.ingest(block(h, h as u8, h as u8 - 1, ev)).unwrap();
+        }
+    }
+    fn slot_and_propose(s: &mut Store, slot: u64, l2: u64) {
+        let c = Commit {
+            height: l2,
+            hash: format!("{:02x}", 0x80 + l2 as u8).repeat(32),
+            root: "00".repeat(32),
+        };
+        s.stage(&c).unwrap();
+        s.save_slot(
+            NewBlock {
+                index_block_hash: slot_hash(s.slot_generation().unwrap(), slot),
+                ..block(slot, 0, 0, vec![])
+            },
+            Some(&c),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn reorg_touching_no_deposit_follows_without_l2_change() {
+        let mut s = follow(&path(), false);
+        chain(&mut s, 5, None); // released = 3
+        slot_and_propose(&mut s, 1, 1);
+        assert_eq!(s.released().unwrap(), 3);
+        // L1 reorg replaces released block 3 (and 4, 5): no deposit there.
+        s.ingest(block(3, 33, 2, vec![])).unwrap();
+        assert!(s.healthy().is_ok());
+        assert!(s.rewinds().unwrap().is_empty());
+        assert_eq!(s.last_slot().unwrap(), 1);
+        assert_eq!(s.tip().unwrap(), (3, "21".repeat(32)));
+        assert_eq!(s.released().unwrap(), 2);
+        // the new branch releases normally
+        s.ingest(block(4, 44, 33, vec![])).unwrap();
+        s.ingest(block(5, 55, 44, vec![])).unwrap();
+        assert_eq!(s.released().unwrap(), 3);
+    }
+    #[test]
+    fn reorg_orphaning_a_credited_deposit_rewinds_l2_from_its_slot() {
+        let mut s = follow(&path(), true);
+        chain(&mut s, 4, Some((2, event(1)))); // deposit released at L1 2
+        slot_and_propose(&mut s, 1, 1); // credits the deposit (slot 1)
+        slot_and_propose(&mut s, 2, 2);
+        slot_and_propose(&mut s, 3, 3);
+        assert_eq!(slotted(&s)[0].1, Some(1));
+        // An independent deposit released earlier stays (credited again).
+        s.ingest(block(2, 22, 1, vec![])).unwrap();
+        assert!(s.healthy().is_ok());
+        let r = s.rewinds().unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].from_slot, r[0].old_last_slot, r[0].l2_floor, r[0].generation), (1, 3, 1, 1));
+        assert!(slotted(&s).is_empty(), "orphaned deposit removed");
+        assert_eq!(s.last_slot().unwrap(), 0);
+        assert!(!s.has_proposal_at(1).unwrap(), "orphaned L2 heights may be re-mined");
+        assert!(s.catchup_pending().unwrap());
+        assert_eq!(s.meta_u64("catchup_to", 0).unwrap(), 4);
+        assert_eq!(s.slot_generation().unwrap(), 1);
+        // New-generation slots never collide with orphaned ones.
+        assert_ne!(slot_hash(1, 1), slot_hash(0, 1));
+        assert_eq!(slot_hash(0, 7).0[24..32], 7u64.to_be_bytes());
+    }
+    #[test]
+    fn rewind_keeps_independent_deposits_and_recredits_them_once() {
+        let mut s = follow(&path(), true);
+        // deposit A at L1 1 (stays canonical), deposit B at L1 2 (orphaned)
+        s.ingest(block(1, 1, 0, vec![event(1)])).unwrap();
+        s.ingest(block(2, 2, 1, vec![event(2)])).unwrap();
+        s.ingest(block(3, 3, 2, vec![])).unwrap();
+        s.ingest(block(4, 4, 3, vec![])).unwrap(); // released = 2
+        slot_and_propose(&mut s, 1, 1); // credits A and B in slot 1
+        s.ingest(block(2, 22, 1, vec![])).unwrap();
+        let d = slotted(&s);
+        assert_eq!(d.len(), 1, "B removed");
+        assert!(d[0].0.starts_with(&"01".repeat(32)));
+        assert_eq!(d[0].1, None, "A to be credited again on the new fork");
+        // the new fork's first slot credits A exactly once
+        let b = s
+            .save_slot(NewBlock { index_block_hash: slot_hash(1, 1), ..block(1, 0, 0, vec![]) }, None)
+            .unwrap();
+        assert_eq!(b.events.len(), 1);
+        assert_eq!(slotted(&s)[0].1, Some(1));
+    }
+    #[test]
+    fn deposit_reappearing_on_the_new_branch_is_credited_once() {
+        let mut s = follow(&path(), true);
+        chain(&mut s, 4, Some((2, event(7))));
+        slot_and_propose(&mut s, 1, 1);
+        s.ingest(block(2, 22, 1, vec![event(7)])).unwrap(); // same tx re-mined
+        assert!(slotted(&s).is_empty());
+        s.ingest(block(3, 33, 22, vec![])).unwrap();
+        s.ingest(block(4, 44, 33, vec![])).unwrap(); // releases new L1 2
+        let d = slotted(&s);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].1, None);
+        s.ingest(block(5, 55, 44, vec![])).unwrap();
+        assert_eq!(count(&s), 1, "never twice");
+    }
+    #[test]
+    fn rewind_that_would_cross_a_posted_batch_halts() {
+        let mut s = follow(&path(), true);
+        chain(&mut s, 4, Some((2, event(1))));
+        slot_and_propose(&mut s, 1, 1);
+        let tx = s.db.transaction().unwrap();
+        Store::insert_batch(
+            &tx,
+            &Batch { id: 0, l2_from: 1, l2_to: 1, tip: "81".repeat(32), root: "00".repeat(32), bottom: vec![] },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert!(s.ingest(block(2, 22, 1, vec![])).is_err());
+        assert!(s.healthy().is_err());
+        assert!(s.rewinds().unwrap().is_empty());
+    }
+    #[test]
+    fn credited_deposit_reorg_halts_when_rewind_is_off_or_too_deep() {
+        let mut s = follow(&path(), false);
+        chain(&mut s, 4, Some((2, event(1))));
+        slot_and_propose(&mut s, 1, 1);
+        assert!(s.ingest(block(2, 22, 1, vec![])).is_err());
+        assert!(s.healthy().is_err());
+        let mut s = follow(&path(), true);
+        s.reorg.max_l1_depth = 1;
+        chain(&mut s, 5, None); // released 3
+        assert!(s.ingest(block(2, 22, 1, vec![])).is_err()); // 2 released blocks
+        assert!(s.healthy().is_err());
+    }
+    #[test]
+    fn reorg_orphaning_a_batch_receipt_unsettles_it() {
+        let mut s = follow(&path(), false);
+        let c = Commit { height: 1, hash: "81".repeat(32), root: "aa".repeat(32) };
+        s.stage(&c).unwrap();
+        s.save_slot(block(1, 11, 0, vec![]), Some(&c)).unwrap();
+        let tx = s.db.transaction().unwrap();
+        Store::insert_batch(
+            &tx,
+            &Batch { id: 0, l2_from: 1, l2_to: 1, tip: "81".repeat(32), root: "bb".repeat(32), bottom: vec![(1, "aa".repeat(32))] },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let mut e = event(9);
+        e.contract_event.as_mut().unwrap().value = Value::Tuple(
+            TupleData::from_data(vec![
+                ("event".try_into().unwrap(), Value::string_ascii_from_bytes(b"batch-commit".to_vec()).unwrap()),
+                ("batch-id".try_into().unwrap(), Value::UInt(1)),
+                ("l2-from".try_into().unwrap(), Value::UInt(1)),
+                ("l2-to".try_into().unwrap(), Value::UInt(1)),
+                ("l2-tip".try_into().unwrap(), Value::buff_from(vec![0x81; 32]).unwrap()),
+                ("batch-root".try_into().unwrap(), Value::buff_from(vec![0xbb; 32]).unwrap()),
+            ])
+            .unwrap(),
+        );
+        chain(&mut s, 4, Some((2, e)));
+        assert_eq!(s.settled_to().unwrap(), 1);
+        s.ingest(block(2, 22, 1, vec![])).unwrap(); // receipt orphaned
+        assert!(s.healthy().is_ok());
+        assert_eq!(s.settled_to().unwrap(), 0);
+        assert_eq!(s.next_commit().unwrap(), Some(c));
+    }
+    #[test]
+    fn rewind_authorizes_replacing_only_unslotted_proposals_above_its_floor() {
+        let mut s = follow(&path(), true);
+        let a = Commit { height: 5, hash: "aa".repeat(32), root: "00".repeat(32) };
+        s.stage(&a).unwrap();
+        let b = Commit { hash: "bb".repeat(32), ..a.clone() };
+        assert!(s.stage(&b).is_err(), "no rewind: equivocation refused");
+        s.set_meta("rewind_floor", 5).unwrap();
+        s.stage(&b).unwrap();
+        assert_eq!(s.staged().unwrap(), Some(b.clone()));
+        s.save_slot(block(1, 1, 0, vec![]), Some(&b)).unwrap();
+        assert!(s.stage(&Commit { hash: "cc".repeat(32), ..a }).is_err(), "slotted: never");
+    }
+    #[test]
+    fn stale_proposal_built_on_an_orphaned_slot_is_never_slotted() {
+        let mut s = follow(&path(), true);
+        s.save_slot(NewBlock { index_block_hash: slot_hash(0, 1), ..block(1, 0, 0, vec![]) }, None).unwrap();
+        let good = Commit { height: 1, hash: "aa".repeat(32), root: "00".repeat(32) };
+        s.db.execute(
+            "INSERT INTO candidates VALUES (?1,?2)",
+            params![good.hash, serde_json::json!({"my_burn_hash": stacks::util::hash::to_hex(&slot_hash(0, 1).0)}).to_string()],
+        ).unwrap();
+        s.stage(&good).unwrap();
+        assert_eq!(s.take_staged().unwrap(), Some(good.clone()));
+        s.db.execute("DELETE FROM proposals", []).unwrap();
+        let stale = Commit { height: 1, hash: "bb".repeat(32), root: "00".repeat(32) };
+        s.db.execute(
+            "INSERT INTO candidates VALUES (?1,?2)",
+            params![stale.hash, serde_json::json!({"my_burn_hash": stacks::util::hash::to_hex(&slot_hash(3, 9).0)}).to_string()],
+        ).unwrap();
+        s.stage(&stale).unwrap();
+        assert_eq!(s.take_staged().unwrap(), None);
+        assert!(!s.has_proposal_at(1).unwrap());
     }
     #[test]
     fn outbox_survives_restart_with_exact_signed_bytes() {

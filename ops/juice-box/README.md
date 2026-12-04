@@ -285,3 +285,17 @@ CORS, header stripping, per-peer/global quotas and concurrency tests. The local
 harness can start it with `local-gateway.py RUN_DIR`; set
 `JUICE_USE_PUBLIC_GATEWAY=1` when running `bridge-loop.cjs` to route L2 account
 reads, deployment/call submissions, read-only calls and proof fetches through it.
+
+## Reorg safety
+
+| Env | Default | Meaning |
+|---|---|---|
+| `JUICE_REORG_REWIND` | `0` | `1` = when an L1 reorg orphans a credited deposit, rewind L2 by forking the virtual slot chain (see FINDINGS). `0` = halt as before. Enable only after a local rehearsal. |
+| `JUICE_REORG_MAX_L1_BLOCKS` | `144` | Most released L1 blocks a reorg may orphan and still be followed. |
+| `JUICE_REORG_MAX_SLOTS` | `2400` | Most virtual slots (500 ms each) one rewind may undo. |
+| `JUICE_ALERT_WEBHOOK` | unset | Optional URL. Every alert is also POSTed as `{"text": ...}` (e.g. a Slack/Discord/Telegram relay). |
+
+- Reorgs that orphan no credited deposit are always followed. Before this change they halted.
+- Every rewind, halt or dropped batch logs a line starting with `JUICE-ALERT`. Find them with `docker logs juice-net-sequencer 2>&1 | grep JUICE-ALERT`.
+- A rewind never crosses a posted batch (settled or signed); it halts instead, and the guardian should pause the bridge.
+- A dropped commit-batch (nonce consumed without the range being recorded, or its target orphaned before it was mined) is reposted against the current target. A batch the bridge already holds is never reposted.
