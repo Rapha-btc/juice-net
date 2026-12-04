@@ -458,7 +458,7 @@ Set in `/opt/juice-net/.env` (after the operator address is known):
 - Every rewind, halt or dropped batch logs a line starting with `JUICE-ALERT`. Find them with `docker logs juice-net-sequencer 2>&1 | grep JUICE-ALERT`.
 - A rewind never crosses a posted batch (settled or signed); it halts instead, and the guardian should pause the bridge.
 - A dropped commit-batch (nonce consumed without the range being recorded, or its target orphaned before it was mined) is reposted against the current target. A batch the bridge already holds is never reposted. Auto-claim txs share the outbox and keep their own check (paid -> claimed, aborted -> retried later).
-- Fork e2e on the real binary: `python3 ops/juice-box/tests/fork-rewind.py target/release/subnet-node` (needs ports 30443/30444/50303 free; 14 checks, ~3 min).
+- Fork e2e on the real binary: `python3 ops/juice-box/tests/fork-rewind.py target/release/subnet-node` (needs ports 30443/30444/50303 free and `node` + `juice-net-contracts/node_modules`; 18 checks, ~4 min).
 - **When `JUICE_REORG_REWIND=1` is safe:** after the fork e2e passes on the exact image, with `JUICE_ALERT_WEBHOOK` set and a guardian able to pause. Keep it off while any L2 app holds value that a deposit rewind could unwind under users (a rewind re-mines L2 txs; ones spending an orphaned deposit fail). Deep reorgs below 6 confirmations are rare on Nakamoto; the default halt is the conservative choice for the dust phase.
 
 ### Upgrade to `feat/juice-net-next` (no data wipe vs 54790ba2c)

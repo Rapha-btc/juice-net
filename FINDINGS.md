@@ -756,10 +756,11 @@ Two parts, both reusing the inherited machinery where it exists.
   - Otherwise rebroadcast the identical bytes, as before.
 - The bridge's non-overlapping ranges and spend-once leaves keep a late-landing original from double-paying.
 
-**Node-level e2e (2026-12-03, `ops/juice-box/tests/fork-rewind.py`, real `subnet-node` binary, mock L1 feed, 14/14):**
-- Rewind ON: deposit-stx credited (5 STX) -> longer competing L1 branch orphans its block -> L2 balance back to 0, one `rewinds` row (`from_slot 3, old_last_slot 6, l2_floor 2, generation 1`), deposit row deleted, L2 keeps producing, a deposit on the new branch is credited once (7 STX).
+**Node-level e2e (2026-12-03, `ops/juice-box/tests/fork-rewind.py`, real `subnet-node` binary, mock L1 feed, 18/18):**
+- Setup per run: deposit 5 STX to a user, deposit 2 STX to a throwaway key, that key sends the user 1000 uSTX on L2 (signed, chain id 0x55005500).
+- Rewind ON: a longer competing L1 branch orphans both deposit blocks -> both L2 balances back to 0 (the transfer that spent an orphaned deposit is undone too), one `rewinds` row (`from_slot 3, old_last_slot 12, l2_floor 2, generation 1`, 2 orphaned deposits), deposit rows deleted, L2 keeps producing, a deposit on the new branch is credited once (7 STX).
 - Rewind OFF: the same fork halts durably (`meta.halted`), the observer refuses the fork blocks with 409, no further L2 blocks, no rewind row.
-- Not covered: a rewind that re-mines user txs from the mempool (no L2 user tx in the test), and a fork against a real L1 node (the feed is synthetic `/new_block` JSON through the authenticated observer).
+- Not covered: re-mining an *independent* user tx (one not touching an orphaned deposit) onto the new fork, and a fork from a real L1 node (the feed is synthetic `/new_block` JSON through the authenticated observer).
 
 ## 2026-12-03 — next line (branch `feat/juice-net-next`)
 
@@ -771,5 +772,5 @@ Two parts, both reusing the inherited machinery where it exists.
 - `JUICE_REORG_REWIND` default stays OFF.
 
 **Skip empty blocks (`JUICE_EMPTY_BLOCK_SECS`, default 60, 0 = off).** The slot loop still ticks every `JUICE_SLOT_MS`; it produces a slot only when the staged L2 block carries txs, a released L1 deposit waits to be credited, a tx was admitted to the mempool since the last slot (`LAST_MEMPOOL_ADMIT_MS` hook in `MemPoolDB::try_add_tx`), no slot time is recorded yet, or the heartbeat is due. Latency with activity is unchanged (next tick). Every produced block still has its one coinbase; withdrawals, batches, auto-claim, the index and rewinds see a normal (shorter) chain. Rewind catch-up slots are unaffected (they bypass the check).
-- Measured (real binary, local disk): ~100 KB of data dir per empty L2 block (chainstate + MARF + sqlite WAL). Without skipping: 172,800 blocks/day ≈ 17 GB/day. With the 60 s heartbeat: 1,440 empty blocks/day ≈ 144 MB/day idle (~53 GB/year), plus one block per ~500 ms of real activity. Fork e2e saw 2-3 blocks in 12 s idle with a 5 s heartbeat (vs ~24).
+- Measured (real binary, local disk): ~100 KB of data dir per empty L2 block (chainstate + MARF + sqlite WAL). Without skipping: 172,800 blocks/day ≈ 17 GB/day. With the 60 s heartbeat: 1,440 empty blocks/day ≈ 144 MB/day idle (~53 GB/year), plus one block per ~500 ms of real activity. Fork e2e saw 2-3 blocks in 12 s idle with a 5 s heartbeat (vs ~24), and a transfer sent while idle landed in 0.8-1.2 s.
 

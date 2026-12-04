@@ -58,11 +58,11 @@ def block(height, tag, parent_tag, events=()):
             'index_block_hash': h(tag, height), 'parent_index_block_hash': h(parent_tag, height - 1),
             'events': list(events)}
 
-def deposit_event(amount):
+def deposit_event(amount, to=USER):
     return {'txid': '0x' + secrets.token_hex(32), 'event_index': 0, 'committed': True, 'type': 'contract_event',
             'contract_event': {'contract_identifier': BRIDGE, 'topic': 'print',
                                'raw_value': clarity_tuple({'event': ('ascii', 'deposit-stx'), 'amount': ('uint', amount),
-                                                           'sender': ('principal', USER)})}}
+                                                           'sender': ('principal', to)})}}
 
 def post(token, body):
     r = urllib.request.Request(OBS + '/new_block', data=json.dumps(body).encode(), method='POST',
@@ -75,8 +75,12 @@ def post(token, body):
 def get(path):
     return json.loads(urllib.request.urlopen(RPC + path, timeout=5).read())
 
-def balance():
-    return int(get(f'/v2/accounts/{USER}?proof=0')['balance'], 16)
+def balance(who=USER):
+    return int(get(f'/v2/accounts/{who}?proof=0')['balance'], 16)
+
+def node_helper(*args):
+    js = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sign-transfer.cjs')
+    return subprocess.check_output(['node', js, *args], text=True).strip()
 
 def l2_height():
     return get('/v2/info')['stacks_tip_height']
@@ -138,24 +142,40 @@ subsequent_attempt_time_ms = 100
         post(tok, block(START + 1, 0xA0, 0xA0, [deposit_event(5_000_000)]))
         post(tok, block(START + 2, 0xA0, 0xA0))
         check(f'[{tag}] deposit credited on L2', wait(lambda: balance() == 5_000_000, 60), f'balance={balance()}')
+        # Activity latency with skip-empty on: an L2 transfer lands within ~2 slots.
+        time.sleep(7)  # idle past one heartbeat so the loop is in skip mode
+        key = secrets.token_hex(32) + '01'
+        signer = node_helper('address', key)
+        post(tok, block(START + 3, 0xA0, 0xA0, [deposit_event(2_000_000, signer)]))
+        post(tok, block(START + 4, 0xA0, 0xA0))
+        check(f'[{tag}] sender funded', wait(lambda: balance(signer) == 2_000_000, 60))
+        time.sleep(7)
+        raw = node_helper('transfer', key, USER, '1000', '0')
+        r = urllib.request.Request(RPC + '/v2/transactions', data=bytes.fromhex(raw), method='POST',
+                                   headers={'content-type': 'application/octet-stream'})
+        t0 = time.time(); urllib.request.urlopen(r, timeout=10).read()
+        landed = wait(lambda: balance() == 5_001_000, 30, 0.1)
+        check(f'[{tag}] idle -> tx lands promptly', landed and time.time() - t0 < 5, f'{time.time() - t0:.1f} s')
         # skip-empty: idle 12 s with a 5 s heartbeat -> ~2-3 blocks, not ~24
         time.sleep(3)
         h0 = l2_height(); time.sleep(12); grown = l2_height() - h0
         check(f'[{tag}] idle L2 skips empty blocks', grown <= 4, f'{grown} blocks in 12 s idle (500 ms slots would be ~24)')
         # Competing L1 branch from 100 (no deposit), longer than the main one.
-        codes = [post(tok, block(START + k, 0xB0, 0xA0 if k == 1 else 0xB0)) for k in range(1, 4)]
+        codes = [post(tok, block(START + k, 0xB0, 0xA0 if k == 1 else 0xB0)) for k in range(1, 6)]
         db = f'{d}/data/juice-sequencer.sqlite'
         q = lambda sql: sqlite3.connect(f'file:{db}?mode=ro', uri=True).execute(sql).fetchall()
         if rewind:
-            check(f'[{tag}] orphaned deposit reversed on L2', wait(lambda: balance() == 0, 90), f'balance={balance()}')
+            # Both orphaned deposits vanish; the transfer that spent one fails on re-mine.
+            check(f'[{tag}] orphaned deposits reversed on L2', wait(lambda: balance() == 0 and balance(signer) == 0, 90),
+                  f'user={balance()} sender={balance(signer)}')
             check(f'[{tag}] rewind journaled', wait(lambda: len(q('SELECT id FROM rewinds')) == 1, 10),
                   str(q('SELECT body FROM rewinds')))
-            check(f'[{tag}] deposit row gone', q('SELECT COUNT(*) FROM deposits')[0][0] == 0)
+            check(f'[{tag}] deposit rows gone', q('SELECT COUNT(*) FROM deposits')[0][0] == 0)
             h1 = l2_height()
             check(f'[{tag}] L2 keeps producing after rewind', wait(lambda: l2_height() > h1, 30), f'{h1}->{l2_height()}')
             # Same deposit re-emitted on the new branch is credited once.
-            post(tok, block(START + 4, 0xB0, 0xB0, [deposit_event(7_000_000)]))
-            post(tok, block(START + 5, 0xB0, 0xB0))
+            post(tok, block(START + 6, 0xB0, 0xB0, [deposit_event(7_000_000)]))
+            post(tok, block(START + 7, 0xB0, 0xB0))
             check(f'[{tag}] new-branch deposit credited', wait(lambda: balance() == 7_000_000, 60), f'balance={balance()}')
         else:
             halted = wait(lambda: 'operator recovery required' in open(f'{d}/node.log').read()
