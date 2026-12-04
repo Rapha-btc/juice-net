@@ -326,6 +326,65 @@ Amounts and fees are strings in uSTX.
 - Every tx row now has `time` (unix seconds, the L2 block's production time;
   back-filled blocks use their slot time).
 
+## Address stream: push instead of polling (feat/address-stream)
+
+`GET /v2/juice/address/{principal}/stream` (public gateway, no query) is a
+Server-Sent Events stream: the receiving wallet learns about its new L2 activity
+about as soon as the block is indexed, instead of on its next poll.
+
+```
+retry: 3000
+: ok
+
+event: tx
+data: {"txid":"0x…","height":20761,"kind":"transfer","asset":"stx","amount":"1"}
+
+: ping
+```
+
+- One `event: tx` per newly indexed tx touching the address: sender or recipient
+  of an STX/FT transfer, credited deposits (`kind: deposit`), withdrawals,
+  contract calls. `asset` is `stx` or the L2 token contract; `amount` is a string
+  in base units (absent for calls without one). The wallet then re-reads its
+  balance and activity; the event carries no balance.
+- `: ping` every 20 s; the stream closes after 30 min (EventSource reconnects).
+- Source: the sequencer index's internal `GET /v2/juice/feed?after=<height>` on
+  the index port (not routed publicly). The gateway polls it in ONE shared loop
+  every 250 ms while at least one stream is open, starts at the tip (no history
+  replay) and fans events out to subscribers. No per-connection index query.
+- Limits: opening a stream costs one read token; events and pings cost nothing.
+  At most 4 open streams per TCP peer and 500 in total (429 `Too many streams`).
+  Streams give back their request slot, so they never starve normal reads. A
+  client that falls 100 events behind misses some; its 10 s poll catches up.
+- Behind the proxy every client is one TCP peer, so set
+  `JUICE_RPC_CLIENT_IP_HEADER=X-Real-IP` (compose → `--client-ip-header`) and have
+  nginx set that header: the per-client stream cap then keys on it. Only do this
+  while port 30445 is reachable by the proxy alone (default loopback bind).
+  Unset, the cap is per TCP peer. Other read/submit limits are unchanged.
+
+**nginx on the juice box** (the `zz-juicenet` vhost; keep the rest as is). Add
+this location *before* the generic one so streams aren't buffered or cut:
+
+```nginx
+location ~ ^/v2/juice/address/[A-Z0-9.\-_]+/stream$ {
+    proxy_pass http://127.0.0.1:30445;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header X-Real-IP $http_cf_connecting_ip;   # Cloudflare's client IP
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 120s;   # > the 20 s ping
+    chunked_transfer_encoding on;
+    add_header X-Accel-Buffering no;
+}
+```
+
+Then `nginx -t && systemctl reload nginx`. Cloudflare (proxied record) passes
+`text/event-stream` through unbuffered; its ~100 s idle limit is covered by the
+20 s ping. Check: `curl -N https://juicenet.juiceofbtc.com/v2/juice/address/<SP…>/stream`
+prints `: ok`, a `: ping` every 20 s, and an `event: tx` within ~1 s of a
+transfer to that address.
+
 ## Auto-claim + daily fee sweep (feat/auto-claim)
 
 Every L2 STX withdrawal is paid out on L1 by the sequencer itself: once its

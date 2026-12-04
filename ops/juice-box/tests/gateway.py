@@ -176,4 +176,111 @@ class IndexRoutes(unittest.TestCase):
                 self.assertEqual(calls,[])
         finally:idx.shutdown();idx.server_close()
 
+ME='SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T'
+STREAM=f'/v2/juice/address/{ME}/stream'
+
+@contextmanager
+def stream_servers(per_ip=4,total=500,connections=16,ping=20,ip_header=''):
+    """Fake index: tip 5 with no cursor, then one transfer to ME at height 6."""
+    feeds=[]
+    class Idx(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            feeds.append(self.path)
+            if self.path=='/v2/juice/feed':body={'tip':5,'events':[],'next_after':5}
+            elif self.path=='/v2/juice/feed?after=5':body={'tip':6,'next_after':6,'events':[
+                {'address':ME,'txid':'0x06','height':6,'kind':'transfer','asset':'stx','amount':'1','status':'success'},
+                {'address':'SP17JD71999KQ5C0XRT4A6FW1HRSJVJNFMXNJ5P07','txid':'0x06','height':6,'kind':'transfer','asset':'stx','amount':'1'}]}
+            else:body={'tip':6,'events':[],'next_after':6}
+            data=json.dumps(body).encode()
+            self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+        def log_message(self,*_):pass
+    idx=http.server.ThreadingHTTPServer(('127.0.0.1',0),Idx)
+    streams=gateway.Streams(idx.server_address,interval=0.05,per_ip=per_ip,total=total)
+    public=gateway.Gateway(('127.0.0.1',0),idx.server_address,None,connections,index_upstream=idx.server_address,
+        streams=streams,stream_ping=ping,stream_lifetime=10,client_ip_header=ip_header)
+    threads=[threading.Thread(target=s.serve_forever,daemon=True) for s in [idx,public]]
+    for t in threads:t.start()
+    try:yield public,feeds
+    finally:
+        for s in [public,idx]:s.shutdown();s.server_close()
+
+def open_stream(server,path=STREAM,extra=''):
+    sock=socket.create_connection(server.server_address,timeout=3)
+    sock.sendall(f'GET {path} HTTP/1.1\r\nHost: x\r\nAccept: text/event-stream\r\n{extra}\r\n'.encode())
+    return sock
+
+def read_until(sock,marker,limit=5,data=b''):
+    end=time.monotonic()+limit
+    while marker not in data and time.monotonic()<end:
+        chunk=sock.recv(4096)
+        if not chunk:break
+        data+=chunk
+    return data
+
+class AddressStream(unittest.TestCase):
+    def test_stream_route_is_get_only_without_query_and_feed_is_private(self):
+        r=gateway.route
+        self.assertEqual(r('GET',STREAM),'stream')
+        self.assertIsNone(r('GET',STREAM+'?limit=5'))
+        self.assertIsNone(r('POST',STREAM))
+        self.assertIsNone(r('GET','/v2/juice/address/sp3cp/stream'))
+        self.assertIsNone(r('GET','/v2/juice/feed'))
+        self.assertIsNone(r('GET','/v2/juice/feed?after=1'))
+
+    def test_new_indexed_tx_for_the_address_is_pushed(self):
+        with stream_servers() as (public,feeds):
+            sock=open_stream(public)
+            try:
+                data=read_until(sock,b'\n\n',3)
+                self.assertIn(b'200 OK',data);self.assertIn(b'text/event-stream',data)
+                data=read_until(sock,b'}\n\n',5,data)
+                line=[l for l in data.split(b'\n') if l.startswith(b'data: ')][0]
+                self.assertEqual(json.loads(line[6:]),{'txid':'0x06','height':6,'kind':'transfer','asset':'stx','amount':'1'})
+                # One shared poll: started at the tip (no history replay), then above it.
+                self.assertEqual(feeds[0],'/v2/juice/feed');self.assertIn('/v2/juice/feed?after=5',feeds)
+                # The other address's event is not sent on this stream.
+                self.assertEqual(data.count(b'event: tx'),1)
+            finally:sock.close()
+
+    def test_per_ip_cap_and_streams_do_not_hold_request_slots(self):
+        with stream_servers(per_ip=2,connections=2) as (public,feeds):
+            socks=[open_stream(public),open_stream(public)]
+            try:
+                for s in socks:self.assertIn(b'200 OK',read_until(s,b'\n\n'))
+                status,_,body=request(public,'GET',STREAM)
+                self.assertEqual(status,429);self.assertIn(b'Too many streams',body)
+                # Both slots were given back: a normal read still gets through.
+                self.assertEqual(request(public,'GET','/v2/juice/address/'+ME+'/txs')[0],200)
+            finally:
+                for s in socks:s.close()
+            # Closed streams free their per-IP places.
+            end=time.monotonic()+5
+            while public.streams.count and time.monotonic()<end:time.sleep(0.05)
+            self.assertEqual(public.streams.count,0)
+
+    def test_behind_proxy_the_cap_is_per_client_ip_header(self):
+        with stream_servers(per_ip=1,ip_header='X-Real-IP') as (public,feeds):
+            a=open_stream(public,extra='X-Real-IP: 1.1.1.1\r\n');b=open_stream(public,extra='X-Real-IP: 2.2.2.2\r\n')
+            try:
+                for s in [a,b]:self.assertIn(b'200 OK',read_until(s,b'\n\n'))
+                self.assertEqual(request(public,'GET',STREAM,headers={'X-Real-IP':'1.1.1.1'})[0],429)
+                # Garbage in the header falls back to the TCP peer (one place left there).
+                c=open_stream(public,extra='X-Real-IP: not-an-ip\r\n')
+                try:self.assertIn(b'200 OK',read_until(c,b'\n\n'))
+                finally:c.close()
+            finally:a.close();b.close()
+        # Header ignored unless configured: same TCP peer, cap 1.
+        with stream_servers(per_ip=1) as (public,feeds):
+            a=open_stream(public,extra='X-Real-IP: 1.1.1.1\r\n')
+            try:
+                self.assertIn(b'200 OK',read_until(a,b'\n\n'))
+                self.assertEqual(request(public,'GET',STREAM,headers={'X-Real-IP':'2.2.2.2'})[0],429)
+            finally:a.close()
+
+    def test_idle_stream_gets_pings(self):
+        with stream_servers(ping=0.2) as (public,feeds):
+            sock=open_stream(public)
+            try:self.assertIn(b': ping',read_until(sock,b': ping',3))
+            finally:sock.close()
+
 if __name__=='__main__':unittest.main(verbosity=2)

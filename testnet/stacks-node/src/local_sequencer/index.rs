@@ -29,7 +29,11 @@ pub const SCHEMA: &str = "
   CREATE INDEX IF NOT EXISTS txs_txid ON txs(txid);
   CREATE TABLE IF NOT EXISTS addr(address TEXT NOT NULL, txid TEXT NOT NULL, height INTEGER NOT NULL, tx_index INTEGER NOT NULL, PRIMARY KEY(address, txid, height));
   CREATE INDEX IF NOT EXISTS addr_by_height ON addr(address, height DESC, tx_index DESC);
+  CREATE INDEX IF NOT EXISTS addr_height ON addr(height);
 ";
+
+/// Most (address, tx) events one feed page returns.
+pub const FEED_LIMIT: u32 = 500;
 
 /// A successful L2 withdrawal, for auto-claim.
 #[derive(Clone, Debug, PartialEq)]
@@ -251,6 +255,41 @@ impl Index {
         }
         let scanned = if full { last.saturating_sub(1).max(after) } else { self.tip()?.map(|t| t.0).unwrap_or(after).max(last) };
         Ok((out, scanned))
+    }
+
+    /// Address events (one per touched address per tx) strictly above `after`,
+    /// ascending, at most `limit`. Returns them plus the height the caller should
+    /// pass next: the tip when the page wasn't full, else just below the last
+    /// row's height (a partially read height is read again; dedupe by
+    /// (txid, address) is the caller's job). Feeds the gateway's address streams.
+    pub fn feed_after(&self, after: u64, limit: u32) -> rusqlite::Result<(Vec<Json>, u64)> {
+        let mut st = self.db.prepare(
+            "SELECT a.address, t.body FROM addr a JOIN txs t ON t.txid=a.txid AND t.height=a.height
+             WHERE a.height>?1 ORDER BY a.height, a.tx_index LIMIT ?2",
+        )?;
+        let rows: Vec<(String, String)> = st
+            .query_map(params![after as i64, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let full = rows.len() as u32 == limit;
+        let mut out = vec![];
+        let mut last = after;
+        for (address, body) in &rows {
+            let j: Json = match serde_json::from_str(body) { Ok(j) => j, Err(_) => continue };
+            let h = j["height"].as_u64().unwrap_or(after);
+            last = last.max(h);
+            out.push(json!({
+                "address": address,
+                "txid": j["txid"],
+                "height": h,
+                "kind": j["type"],
+                "asset": j["asset"].as_str().unwrap_or("stx"),
+                "amount": j["amount"],
+                "status": j["status"],
+            }));
+        }
+        let tip = self.tip()?.map(|t| t.0).unwrap_or(0);
+        let next = if full { last.saturating_sub(1).max(after) } else { tip };
+        Ok((out, next))
     }
 
     pub fn tx(&self, txid: &str) -> rusqlite::Result<Option<Json>> {
@@ -575,6 +614,30 @@ pub fn answer_with(index: &Index, journal: Option<&super::activity::Journal>, pa
                 Err(_) => (500, json!({"error": "index read failed"})),
             }
         }
+        // Internal (index port only; the public gateway doesn't route it): the
+        // gateway's one shared poll for its address streams. No `after` = tip only.
+        ["v2", "juice", "feed"] => {
+            let mut after = None;
+            for kv in query.split('&').filter(|s| !s.is_empty()) {
+                match kv.split_once('=') {
+                    Some(("after", v)) => match v.parse::<u64>() {
+                        Ok(n) => after = Some(n),
+                        _ => return (400, json!({"error": "after must be a height"})),
+                    },
+                    _ => return (400, json!({"error": "unknown query parameter"})),
+                }
+            }
+            let tip = match index.tip() { Ok(t) => t.map(|t| t.0).unwrap_or(0), Err(_) => return (500, json!({"error": "index read failed"})) };
+            match after {
+                // Fork/rewind: the gateway's cursor is above the index; restart at the tip.
+                None => (200, json!({"tip": tip, "events": [], "next_after": tip})),
+                Some(a) if a >= tip => (200, json!({"tip": tip, "events": [], "next_after": tip})),
+                Some(a) => match index.feed_after(a, FEED_LIMIT) {
+                    Ok((events, next)) => (200, json!({"tip": tip, "events": events, "next_after": next})),
+                    Err(_) => (500, json!({"error": "index read failed"})),
+                },
+            }
+        }
         ["v2", "juice", "tx", txid] => match normalize_txid(txid) {
             Some(t) => match index.tx(&t) {
                 Ok(Some(body)) => (200, body),
@@ -689,6 +752,29 @@ mod tests {
         assert_eq!(answer(&i, "/v2/juice/tx/zz", "").0, 400);
         assert_eq!(answer(&i, "/v2/juice/tx/0x00000000000000000000000000000000000000000000000000000000000000bb", "").0, 404);
         assert_eq!(answer(&i, "/v2/info", "").0, 404);
+    }
+
+    #[test]
+    fn feed_returns_address_events_above_a_height() {
+        let mut i = tmp();
+        let me = "SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T";
+        let you = "SP17JD71999KQ5C0XRT4A6FW1HRSJVJNFMXNJ5P07";
+        i.record(5, "b5", "b4", &[row("0x05", 0, &[me], json!({"txid":"0x05","height":5,"type":"deposit","asset":"stx","amount":"9","status":"success"}))], "live").unwrap();
+        // No cursor: tip only, no history replay.
+        let (c, b) = answer(&i, "/v2/juice/feed", "");
+        assert_eq!(c, 200);
+        assert_eq!(b["next_after"], 5);
+        assert_eq!(b["events"].as_array().unwrap().len(), 0);
+        i.record(6, "b6", "b5", &[row("0x06", 0, &[you, me], json!({"txid":"0x06","height":6,"type":"transfer","amount":"3","status":"success"}))], "live").unwrap();
+        let (_, b) = answer(&i, "/v2/juice/feed", "after=5");
+        let ev = b["events"].as_array().unwrap();
+        assert_eq!(ev.len(), 2);
+        assert!(ev.iter().any(|e| e["address"] == me && e["kind"] == "transfer" && e["asset"] == "stx" && e["amount"] == "3"));
+        assert_eq!(b["next_after"], 6);
+        // Cursor above the tip (rewind): restart at the tip.
+        assert_eq!(answer(&i, "/v2/juice/feed", "after=99").1["next_after"], 6);
+        assert_eq!(answer(&i, "/v2/juice/feed", "after=x").0, 400);
+        assert_eq!(answer(&i, "/v2/juice/feed", "evil=1").0, 400);
     }
 }
 

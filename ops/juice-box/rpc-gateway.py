@@ -1,10 +1,14 @@
 """Public L2 read/submit gateway. No secrets, observer forwarding or admin routes."""
 import argparse
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import http.client
 import http.server
+import ipaddress
 import json
+import queue
 import re
+import select
+import socket
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -24,6 +28,8 @@ PATHS = [
     ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/txs'), 'read'),
     ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/activity'), 'read'),
     ('GET', re.compile(r'/v2/juice/tx/(?:0x)?[a-fA-F0-9]{64}'), 'read'),
+    # Server-Sent Events: push this address's new L2 activity (see Streams).
+    ('GET', re.compile(r'/v2/juice/address/' + PRINCIPAL + r'/stream'), 'stream'),
 ]
 INDEX_PREFIX = '/v2/juice/'
 
@@ -43,6 +49,7 @@ def route(method, target):
         return None
     query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
     allowed = ({'proof', 'tip'} if path.startswith('/v2/accounts/') else {'tip'} if path.startswith('/v2/contracts/call-read/')
+               else set() if path.endswith('/stream')
                else {'limit', 'before'} if path.startswith('/v2/juice/address/') else set())
     if set(query) - allowed or any(len(values) != 1 for values in query.values()):
         return None
@@ -85,17 +92,127 @@ class Limits:
             return accepted
 
 
+class Streams:
+    """Address streams: ONE shared poll of the index feed fans out to subscribers.
+
+    The sequencer's index port serves GET /v2/juice/feed?after=H (not routed
+    publicly): every (address, tx) event above height H. While anyone listens,
+    the gateway polls it every `interval` seconds and pushes each event to the
+    queues subscribed to that address. No per-connection index queries.
+    """
+    def __init__(self, upstream, interval=0.25, per_ip=4, total=500):
+        self.upstream, self.interval, self.per_ip, self.total = upstream, interval, per_ip, total
+        self.lock = threading.Lock()
+        self.subs = {}      # principal -> set of queues
+        self.by_ip = {}     # peer -> open streams
+        self.count = 0
+        self.cursor = None  # index height already delivered; None = start at tip
+        self.seen = deque(maxlen=5000)  # (txid, address) of re-read heights
+        self.seen_set = set()
+        self.thread = None
+
+    def subscribe(self, peer, principal):
+        with self.lock:
+            if self.count >= self.total or self.by_ip.get(peer, 0) >= self.per_ip:
+                return None
+            q = queue.Queue(maxsize=100)
+            self.subs.setdefault(principal, set()).add(q)
+            self.by_ip[peer] = self.by_ip.get(peer, 0) + 1
+            self.count += 1
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self.run, name='juice-feed', daemon=True)
+                self.thread.start()
+            return q
+
+    def unsubscribe(self, peer, principal, q):
+        with self.lock:
+            qs = self.subs.get(principal)
+            if qs is not None:
+                qs.discard(q)
+                if not qs:
+                    del self.subs[principal]
+            left = self.by_ip.get(peer, 1) - 1
+            if left > 0:
+                self.by_ip[peer] = left
+            else:
+                self.by_ip.pop(peer, None)
+            self.count = max(0, self.count - 1)
+
+    def poll(self):
+        """One feed read; returns the events delivered (for tests)."""
+        path = '/v2/juice/feed' + ('' if self.cursor is None else f'?after={self.cursor}')
+        conn = http.client.HTTPConnection(*self.upstream, timeout=5)
+        try:
+            conn.request('GET', path)
+            response = conn.getresponse()
+            body = response.read(4*1024*1024)
+            if response.status != 200:
+                return 0
+            data = json.loads(body)
+        except (OSError, http.client.HTTPException, ValueError):
+            return 0
+        finally:
+            conn.close()
+        delivered = 0
+        with self.lock:
+            for e in data.get('events') or []:
+                address, txid = e.get('address'), e.get('txid')
+                if not isinstance(address, str) or not isinstance(txid, str):
+                    continue
+                key = (txid, address)
+                if key in self.seen_set:
+                    continue
+                if len(self.seen) == self.seen.maxlen:
+                    self.seen_set.discard(self.seen[0])
+                self.seen.append(key); self.seen_set.add(key)
+                payload = {k: e.get(k) for k in ('txid', 'height', 'kind', 'asset', 'amount')}
+                for q in self.subs.get(address, ()):
+                    try:
+                        q.put_nowait(payload); delivered += 1
+                    except queue.Full:
+                        pass  # A slow client misses events; its 10 s poll catches up.
+            nxt = data.get('next_after')
+            if isinstance(nxt, int) and nxt >= 0:
+                self.cursor = nxt
+        return delivered
+
+    def run(self):
+        while True:
+            with self.lock:
+                if not self.count:
+                    # Nobody listening: stop; the next subscriber restarts at the tip.
+                    self.cursor = None
+                    self.thread = None
+                    return
+            self.poll()
+            time.sleep(self.interval)
+
+
 class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, upstream, limits=None, max_connections=16, index_upstream=None):
+    def __init__(self, address, upstream, limits=None, max_connections=16, index_upstream=None,
+                 streams=None, stream_ping=20, stream_lifetime=1800, client_ip_header=''):
         self.upstream = upstream
         # The per-address index listens on its own port next to the L2 RPC.
         self.index_upstream = index_upstream or upstream
         self.limits = limits or Limits()
         self.slots = threading.BoundedSemaphore(max_connections)
+        self.streams = streams or Streams(self.index_upstream)
+        self.stream_ping, self.stream_lifetime = stream_ping, stream_lifetime
+        # Behind the HTTPS proxy every client is one TCP peer. When set (e.g.
+        # X-Real-IP, written by nginx), the per-client STREAM cap keys on it.
+        # Only enable it when the gateway port is reachable by the proxy alone.
+        self.client_ip_header = client_ip_header
+        self.local = threading.local()
         super().__init__(address, Handler)
+
+    def release_slot(self):
+        """Long-lived streams give their request slot back (capped by Streams instead)."""
+        if not getattr(self.local, 'released', True):
+            self.local.released = True
+            self.slots.release()
 
     def process_request(self, request, client_address):
         request.settimeout(10)
@@ -115,10 +232,13 @@ class Gateway(http.server.ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        self.local.released = False
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.slots.release()
+            if not self.local.released:
+                self.local.released = True
+                self.slots.release()
 
     def handle_error(self, request, client_address):
         pass  # No body, transaction, address or credential logging.
@@ -160,10 +280,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             kind = None
         if kind is None:
             self.fail(404, 'Endpoint not available'); return
-        if not self.server.limits.take(self.client_address[0], kind):
+        # Opening a stream costs one read; its events and pings cost nothing.
+        if not self.server.limits.take(self.client_address[0], 'read' if kind == 'stream' else kind):
             self.fail(429, 'Rate limit exceeded'); return
         if self.command == 'OPTIONS':
             self.reply(204, b''); return
+        if kind == 'stream':
+            if self.headers.get('Content-Length') or self.headers.get('Transfer-Encoding'):
+                self.fail(400, 'Unexpected body'); return
+            self.stream(urlsplit(target).path.split('/')[4]); return
         lengths = self.headers.get_all('Content-Length', [])
         if self.headers.get('Transfer-Encoding') or len(lengths) > 1:
             self.fail(400, 'Invalid body framing'); return
@@ -212,6 +337,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def stream_client(self):
+        name = self.server.client_ip_header
+        value = (self.headers.get(name) or '').strip() if name else ''
+        try:
+            return str(ipaddress.ip_address(value)) if value else self.client_address[0]
+        except ValueError:
+            return self.client_address[0]
+
+    def stream(self, principal):
+        streams, peer = self.server.streams, self.stream_client()
+        q = streams.subscribe(peer, principal)
+        if q is None:
+            self.fail(429, 'Too many streams'); return
+        try:
+            self.server.release_slot()
+            self.connection.settimeout(30)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Connection', 'close')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(b'retry: 3000\n: ok\n\n'); self.wfile.flush()
+            now = time.monotonic()
+            deadline, next_ping = now + self.server.stream_lifetime, now + self.server.stream_ping
+            while time.monotonic() < deadline:
+                try:
+                    event = q.get(timeout=min(1.0, max(0.01, next_ping - time.monotonic())))
+                    self.wfile.write(b'event: tx\ndata: ' + json.dumps(event, separators=(',', ':')).encode() + b'\n\n')
+                    self.wfile.flush()
+                except queue.Empty:
+                    if self.client_gone():
+                        break
+                    if time.monotonic() >= next_ping:
+                        self.wfile.write(b': ping\n\n'); self.wfile.flush()
+                        next_ping = time.monotonic() + self.server.stream_ping
+        except OSError:
+            pass  # Client went away.
+        finally:
+            streams.unsubscribe(peer, principal, q)
+
+    def client_gone(self):
+        """True once the client closed its side (frees the stream within ~1 s)."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b''
+        except (OSError, ValueError):
+            return True
+
     do_GET = dispatch
     do_POST = dispatch
     do_OPTIONS = dispatch
@@ -229,9 +406,11 @@ if __name__ == '__main__':
     parser.add_argument('--index-port', type=int, default=30446)
     parser.add_argument('--read-per-minute', type=int, default=120)
     parser.add_argument('--submit-per-minute', type=int, default=12)
+    parser.add_argument('--client-ip-header', default='', help='e.g. X-Real-IP; only behind a proxy that sets it')
     args = parser.parse_args()
     if min(args.read_per_minute, args.submit_per_minute) <= 0:
         parser.error('Rate limits must be positive')
     Gateway((args.listen_addr, args.listen_port), (args.target_host, args.target_port),
             Limits(args.read_per_minute, args.submit_per_minute),
-            index_upstream=(args.target_host, args.index_port)).serve_forever()
+            index_upstream=(args.target_host, args.index_port),
+            client_ip_header=args.client_ip_header).serve_forever()
