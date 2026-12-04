@@ -39,6 +39,10 @@ pub struct Withdrawal {
     pub kind: String,
     pub withdrawal_id: u64,
     pub amount: u128,
+    /// FT/NFT: the L2 token contract the user withdrew.
+    pub asset_contract: Option<String>,
+    /// FT/NFT: the L1 token the bridge pays (JUICE_L1_ASSET_MAP).
+    pub l1_asset_contract: Option<String>,
 }
 
 /// One indexed transaction, the JSON returned to wallets.
@@ -240,6 +244,8 @@ impl Index {
                     kind: w["type"].as_str().unwrap_or("").to_string(),
                     withdrawal_id: w["withdrawal_id"].as_u64().unwrap_or(0),
                     amount: w["amount"].as_str().and_then(|a| a.parse().ok()).unwrap_or(0),
+                    asset_contract: w["asset_contract"].as_str().map(|s| s.to_string()),
+                    l1_asset_contract: w["l1_asset_contract"].as_str().map(|s| s.to_string()),
                 });
             }
         }
@@ -334,12 +340,37 @@ pub fn describe(tx: &StacksTransaction, tx_index: u32, height: u64, block_id: &s
         TransactionPayload::ContractCall(cc) => {
             let contract = format!("{}.{}", cc.address, cc.contract_name);
             let is_withdraw = cc.contract_name.as_str() == "subnet" && cc.function_name.as_str().contains("withdraw");
-            body["type"] = json!(if is_withdraw { "withdraw" } else { "contract-call" });
+            // SIP-010 transfer(amount, sender, recipient, memo) on an L2 token:
+            // index the recipient too, so receives show in their activity.
+            let is_ft_transfer = !is_withdraw
+                && cc.function_name.as_str() == "transfer"
+                && cc.function_args.len() == 4
+                && matches!(cc.function_args[0], Value::UInt(_))
+                && matches!(cc.function_args[2], Value::Principal(_));
+            body["type"] = json!(if is_withdraw { "withdraw" } else if is_ft_transfer { "ft-transfer" } else { "contract-call" });
             body["contract"] = json!(contract);
             body["function"] = json!(cc.function_name.as_str());
             if is_withdraw {
-                if let Some(Value::UInt(a)) = cc.function_args.first() {
+                // stx-withdraw?(amount, sender); ft-withdraw?(asset, amount, sender).
+                let ft = cc.function_name.as_str().starts_with("ft-");
+                if let Some(Value::UInt(a)) = cc.function_args.get(if ft { 1 } else { 0 }) {
                     body["amount"] = json!(a.to_string());
+                }
+                if ft {
+                    if let Some(Value::Principal(p)) = cc.function_args.first() {
+                        body["asset"] = json!(p.to_string());
+                    }
+                }
+            }
+            if is_ft_transfer {
+                if let (Value::UInt(a), Value::Principal(to)) = (&cc.function_args[0], &cc.function_args[2]) {
+                    let to = to.to_string();
+                    if to != sender {
+                        addresses.push(to.clone());
+                    }
+                    body["recipient"] = json!(to);
+                    body["amount"] = json!(a.to_string());
+                    body["asset"] = json!(contract);
                 }
             }
             if let Some(r) = receipt {
@@ -360,7 +391,7 @@ pub fn describe(tx: &StacksTransaction, tx_index: u32, height: u64, block_id: &s
 }
 
 /// An L1 deposit credited in this L2 block (burn op). txid = the L1 txid.
-/// TODO(ft/nft): only STX deposits are described.
+/// STX and FT deposits (TODO: NFT).
 fn deposit_row(op: &stacks::chainstate::burn::operations::BlockstackOperationType, tx_index: u32, height: u64, block_id: &str) -> Option<Row> {
     use stacks::chainstate::burn::operations::BlockstackOperationType as Op;
     match op {
@@ -375,6 +406,20 @@ fn deposit_row(op: &stacks::chainstate::burn::operations::BlockstackOperationTyp
                     "txid": txid, "height": height, "block_id": format!("0x{}", block_id), "tx_index": tx_index,
                     "type": "deposit", "asset": "stx", "sender": who, "recipient": who,
                     "amount": d.amount.to_string(), "fee": "0", "status": "success",
+                }),
+            })
+        }
+        Op::DepositFt(d) => {
+            let txid = format!("0x{}", d.txid);
+            let who = d.sender.to_string();
+            Some(Row {
+                txid: txid.clone(),
+                tx_index,
+                addresses: vec![who.clone()],
+                body: json!({
+                    "txid": txid, "height": height, "block_id": format!("0x{}", block_id), "tx_index": tx_index,
+                    "type": "deposit", "asset": d.subnet_contract_id.to_string(), "l1_asset_contract": d.l1_contract_id.to_string(),
+                    "sender": who, "recipient": who, "amount": d.amount.to_string(), "fee": "0", "status": "success",
                 }),
             })
         }
@@ -403,16 +448,24 @@ pub fn rows_from_block(
     in_tree: &dyn Fn(&str, u64, u128) -> bool,
 ) -> Vec<Row> {
     let mut next_id: u64 = 0;
+    // Back-fill can only verify STX withdrawals against the tree (FT leaves
+    // need the asset map). An FT withdraw stays "unknown", is not auto-claimed
+    // from back-fill (live blocks carry the real events), and may or may not
+    // have taken a withdrawal id: later STX ids are searched over that range.
+    let mut unknown_ft: u64 = 0;
     let mut rows = vec![];
     for (i, tx) in block.txs.iter().enumerate() {
         let mut row = describe(tx, i as u32, height, block_id, None);
-        if row.body["type"] == "withdraw" {
+        if row.body["type"] == "withdraw" && row.body["function"].as_str().map(|f| f.starts_with("ft-")).unwrap_or(false) {
+            unknown_ft += 1;
+        } else if row.body["type"] == "withdraw" {
             let sender = row.body["sender"].as_str().unwrap_or("").to_string();
             let amount: u128 = row.body["amount"].as_str().and_then(|a| a.parse().ok()).unwrap_or(0);
-            if in_tree(&sender, next_id, amount) {
+            if let Some(id) = (next_id..=next_id + unknown_ft).find(|id| in_tree(&sender, *id, amount)) {
                 row.body["status"] = json!("success");
-                row.body["withdrawals"] = json!([{ "type": "stx", "withdrawal_id": next_id, "amount": amount.to_string() }]);
-                next_id += 1;
+                row.body["withdrawals"] = json!([{ "type": "stx", "withdrawal_id": id, "amount": amount.to_string() }]);
+                next_id = id + 1;
+                unknown_ft = 0;
             } else {
                 row.body["status"] = json!("abort_by_response");
             }

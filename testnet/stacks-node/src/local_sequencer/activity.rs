@@ -41,6 +41,8 @@ pub struct Journal<'a> {
 
 struct StoreDeposit {
     id: String,
+    /// None = STX, Some(L1 token contract) = FT.
+    asset_l1: Option<String>,
     l1_txid: String,
     amount: String,
     l1_height: Option<u64>,
@@ -67,13 +69,16 @@ impl<'a> Journal<'a> {
     /// Finalized deposits (journal) + pending ones still in the unreleased L1 suffix.
     fn deposits(&self, address: &str) -> Vec<StoreDeposit> {
         let mut out: Vec<StoreDeposit> = vec![];
-        if let Ok(mut st) = self.db.prepare("SELECT id, amount, l1_height, l1_time FROM deposits WHERE address=?1") {
+        if let Ok(mut st) = self.db.prepare("SELECT id, amount, l1_height, l1_time, body FROM deposits WHERE address=?1") {
             if let Ok(rows) = st.query_map([address], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?))
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<String>>(4)?))
             }) {
-                for (id, amount, h, t) in rows.flatten() {
+                for (id, amount, h, t, body) in rows.flatten() {
                     let l1_txid = format!("0x{}", id.split(':').next().unwrap_or("").to_ascii_lowercase());
-                    out.push(StoreDeposit { id, l1_txid, amount: amount.unwrap_or_default(), l1_height: h.map(|x| x as u64), l1_time: t.map(|x| x as u64), final_: true });
+                    let asset_l1 = body
+                        .and_then(|b| serde_json::from_str::<stacks::burnchains::events::NewBlockTxEvent>(&b).ok())
+                        .and_then(|e| super::store::deposit_asset(&e));
+                    out.push(StoreDeposit { id, asset_l1, l1_txid, amount: amount.unwrap_or_default(), l1_height: h.map(|x| x as u64), l1_time: t.map(|x| x as u64), final_: true });
                 }
             }
         }
@@ -100,6 +105,7 @@ impl<'a> Journal<'a> {
                         }
                         out.push(StoreDeposit {
                             l1_txid: format!("0x{}", e.txid),
+                            asset_l1: super::store::deposit_asset(e),
                             id,
                             amount: amount.unwrap_or_default(),
                             l1_height: Some(b.block_height),
@@ -172,15 +178,48 @@ fn l2_status(s: &str) -> &'static str {
 }
 
 /// One L2 index row -> activity item (None = not wallet activity, e.g. coinbase).
+/// Known Juice net tokens (static, by L1 or L2 contract name). Anything else:
+/// symbol/decimals null, contracts as given.
+pub fn asset_info(l1: Option<&str>, l2: Option<&str>) -> Json {
+    let any = |suffix: &str| l1.map(|c| c.ends_with(suffix)).unwrap_or(false);
+    let any2 = |suffix: &str| l2.map(|c| c.ends_with(suffix)).unwrap_or(false);
+    let (symbol, decimals) = if l1.is_none() && l2.is_none() {
+        (Some("STX"), Some(6))
+    } else if any("SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token") || any2(".sbtc-l2") {
+        (Some("sBTC"), Some(8))
+    } else if any("SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx") || any2(".usdcx-l2") {
+        (Some("USDCx"), Some(6))
+    } else {
+        (None, None)
+    };
+    json!({ "symbol": symbol, "decimals": decimals, "l1_contract": l1, "l2_contract": l2 })
+}
+
 fn l2_item(address: &str, r: &Json, j: Option<&Journal>) -> Option<Json> {
     let kind = r["type"].as_str().unwrap_or("");
     let sender = r["sender"].as_str().unwrap_or("");
     let status = l2_status(r["status"].as_str().unwrap_or(""));
+    // "stx" or the L2 token contract; the L1 token comes from the withdrawal/deposit row.
+    let l2_asset = r["asset"].as_str().filter(|a| *a != "stx").map(|a| a.to_string());
+    let l1_asset = r["l1_asset_contract"]
+        .as_str()
+        .or_else(|| r["withdrawals"].as_array().and_then(|a| a.first()).and_then(|w| w["l1_asset_contract"].as_str()))
+        .map(|a| a.to_string());
     let mut item = json!({
         "txid": r["txid"], "height": r["height"], "tx_index": r["tx_index"], "time": r["time"],
-        "status": status, "amount": r["amount"], "fee": r["fee"], "asset": "stx",
+        "status": status, "amount": r["amount"], "fee": r["fee"],
+        "asset": if l2_asset.is_some() { "ft" } else { "stx" },
+        "asset_info": asset_info(l1_asset.as_deref(), l2_asset.as_deref()),
     });
     match kind {
+        "ft-transfer" if sender == address => {
+            item["kind"] = json!("send");
+            item["counterparty"] = r["recipient"].clone();
+        }
+        "ft-transfer" => {
+            item["kind"] = json!("receive");
+            item["counterparty"] = json!(sender);
+        }
         "transfer" if sender == address => {
             item["kind"] = json!("send");
             item["counterparty"] = r["recipient"].clone();
@@ -206,7 +245,7 @@ fn l2_item(address: &str, r: &Json, j: Option<&Journal>) -> Option<Json> {
         "withdraw" if sender == address => {
             item["kind"] = json!("withdrawal");
             let h = r["height"].as_u64().unwrap_or(0);
-            let w = r["withdrawals"].as_array().and_then(|a| a.iter().find(|w| w["type"] == "stx")).cloned();
+            let w = r["withdrawals"].as_array().and_then(|a| a.iter().find(|w| w["type"] == "stx" || w["type"] == "ft")).cloned();
             let wid = w.as_ref().and_then(|w| w["withdrawal_id"].as_u64());
             let batch = j.and_then(|j| j.batch_for(h));
             let claim = wid.and_then(|wid| j.and_then(|j| j.claim(&super::claimer::claim_key(h, sender, wid))));
@@ -280,7 +319,8 @@ pub fn activity(index: &Index, journal: Option<&Journal>, address: &str, limit: 
             };
             let it = json!({
                 "kind": "deposit", "txid": d.l1_txid, "height": null, "tx_index": 0,
-                "time": d.l1_time, "asset": "stx", "amount": d.amount, "fee": "0",
+                "time": d.l1_time, "asset": if d.asset_l1.is_some() { "ft" } else { "stx" }, "amount": d.amount, "fee": "0",
+                "asset_info": asset_info(d.asset_l1.as_deref(), None),
                 // Final in the journal = credited by the next L2 block.
                 "status": if d.final_ { "success" } else { "pending" },
                 "deposit": {
@@ -447,5 +487,34 @@ mod tests {
         assert_eq!(withdrawal_state(false, true, None, Some(6), Some(6)), "ready");
         assert_eq!(withdrawal_state(false, true, Some("dead"), Some(6), Some(9)), "revoked");
         assert_eq!(withdrawal_state(false, true, Some("forwarded"), None, None), "claimed");
+    }
+
+    #[test]
+    fn ft_receive_withdraw_and_deposit_carry_asset_info() {
+        const SBTC_L2: &str = "SPXZZE18W5CB42N8V353MNYT6Z62DVN2T1R2Z55B.sbtc-l2";
+        const SBTC_L1: &str = "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token";
+        let mut i = idx();
+        i.record(50, "b50", "b49", &[row("0x50", 0, &[ME], json!({"txid": "0x50", "height": 50, "tx_index": 0, "type": "deposit", "asset": SBTC_L2, "l1_asset_contract": SBTC_L1, "sender": ME, "recipient": ME, "amount": "1000", "status": "success"}))], "live").unwrap();
+        i.set_time(50, 2_000).unwrap();
+        i.record(60, "b60", "b50", &[row("0x60", 0, &[YOU, ME], json!({"txid": "0x60", "height": 60, "tx_index": 0, "type": "ft-transfer", "contract": SBTC_L2, "asset": SBTC_L2, "sender": YOU, "recipient": ME, "amount": "300", "fee": "400", "status": "success"}))], "live").unwrap();
+        i.set_time(60, 2_010).unwrap();
+        i.record(70, "b70", "b60", &[row("0x70", 0, &[ME], json!({"txid": "0x70", "height": 70, "tx_index": 0, "type": "withdraw", "function": "ft-withdraw?", "asset": SBTC_L2, "sender": ME, "amount": "500", "fee": "400", "status": "success", "withdrawals": [{"type": "ft", "withdrawal_id": 0, "amount": "500", "asset_contract": SBTC_L2, "l1_asset_contract": SBTC_L1}]}))], "live").unwrap();
+        i.set_time(70, 2_020).unwrap();
+        let j = journal();
+        let a = activity(&i, Some(&Journal { db: &j }), ME, 10, (u64::MAX, u64::MAX, u32::MAX)).unwrap();
+        let r = a["results"].as_array().unwrap();
+        let kinds: Vec<&str> = r.iter().map(|x| x["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["withdrawal", "receive", "deposit"]);
+        for x in r {
+            assert_eq!(x["asset"], "ft");
+            assert_eq!(x["asset_info"]["symbol"], "sBTC");
+            assert_eq!(x["asset_info"]["decimals"], 8);
+        }
+        assert_eq!(r[0]["asset_info"]["l1_contract"], SBTC_L1);
+        assert_eq!(r[1]["counterparty"], YOU);
+        assert_eq!(r[0]["withdrawal"]["withdrawal_id"], 0);
+        assert_eq!(asset_info(None, None)["symbol"], "STX");
+        assert_eq!(asset_info(Some("SP120SBRBQJ00MCWS7TM5R8WJNTTKD5K0HFRC2CNE.usdcx"), None)["decimals"], 6);
+        assert!(asset_info(Some("SP1.unknown"), None)["symbol"].is_null());
     }
 }

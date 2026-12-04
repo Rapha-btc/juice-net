@@ -706,7 +706,7 @@ what they pass) and treat a missing `batch` as "waiting for L1 commit".
   limit ≤ 50, cursor `time.height.tx_index`): one paginated list of deposits,
   sends/receives and withdrawals with final states. Index rows gain `time`
   (live: production time; back-fill and already-indexed blocks: slot time).
-  Credited deposits are indexed as L2 rows (burn ops, STX only).
+  Credited deposits are indexed as L2 rows (burn ops, STX and FT; NFT TODO).
 - **Schema**: additive only (`claims` table, new nullable columns on
   `deposits`/`batches`/`claims`/`blocks`, one-time fill from stored L1 bodies).
   **No data wipe.**
@@ -716,3 +716,18 @@ what they pass) and treat a missing `batch` as "waiting for L1 commit".
   dedupe + backoff; sweep threshold/cadence; forward amount; activity order,
   withdrawal states, cursor paging, journal-less mode). Gateway tests pass.
   Not run: a live L1 claim (first real one will be the 0.008 STX withdrawal in batch #1).
+
+### Unified line: feat/juice-net-main (auto-claim + L2 tokens)
+
+`feat/juice-net-main` = `feat/auto-claim` + `feat/l2-tokens`, plus:
+- **FT auto-claim:** `withdraw-ft-asset` with the mapped L1 token (`l1_asset_contract`),
+  the FT proof path, per-asset daily cap, pause, the challenge window and `is-leaf-spent`
+  dedupe, sharing the committer outbox. NFT stays TODO.
+- **Index:** L2 SIP-010 `transfer` calls are `ft-transfer` rows indexed for the recipient
+  too (receives show). `ft-withdraw?` reads amount/asset from args 2/1. `DepositFt` burn
+  ops are indexed. Back-fill can't verify FT withdrawals (no asset map there): they stay
+  "unknown", and later STX ids in the block are searched over the possible range.
+- **Activity:** every item has `asset` (`stx`/`ft`) and `asset_info {symbol, decimals,
+  l1_contract, l2_contract}` (sBTC 8, USDCx 6, STX 6; unknown tokens null).
+- **Data:** additive only (claims.kind/asset_l2/asset_l1 columns). No wipe from
+  `81696e948`; existing claims read as STX.

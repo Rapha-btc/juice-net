@@ -56,6 +56,19 @@ class PublicGateway(unittest.TestCase):
             self.assertEqual(request(public,'POST','/v2/transactions',raw,{'Content-Type':'application/octet-stream'})[0],200)
             self.assertEqual(calls[-1][2],raw)
 
+    def test_l2_token_balance_reads_and_ft_withdrawal_proofs_forward(self):
+        # Juice net sBTC / USDCx copies: wallets read get-balance and fetch FT proofs.
+        operator='SPXZZE18W5CB42N8V353MNYT6Z62DVN2T1R2Z55B'
+        me='SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T'
+        with servers() as (public,upstream,calls):
+            for token in ['sbtc-l2','usdcx-l2']:
+                path=f'/v2/contracts/call-read/{operator}/{token}/get-balance'
+                self.assertEqual(request(public,'POST',path,json.dumps({'sender':me,'arguments':[]}).encode(),{'Content-Type':'application/json'})[0],200)
+                self.assertEqual(calls[-1][1],path)
+                proof=f'/v2/withdrawal/ft/3502/{me}/0/{operator}/{token}/50000'
+                self.assertEqual(request(public,'GET',proof)[0],200)
+                self.assertEqual(calls[-1][1],proof)
+
     def test_observer_admin_and_other_rpc_routes_never_reach_upstream(self):
         with servers() as (public,upstream,calls):
             for method,path in [('POST','/new_block'),('POST','/new_mempool_tx'),('GET','/v2/neighbors'),

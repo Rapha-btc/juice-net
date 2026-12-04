@@ -76,6 +76,9 @@ impl Store {
             ("claims", "batch INTEGER"),
             ("claims", "root_burn INTEGER"),
             ("claims", "ready_at INTEGER"),
+            ("claims", "kind TEXT"),
+            ("claims", "asset_l2 TEXT"),
+            ("claims", "asset_l1 TEXT"),
         ] {
             add_column(&db, table, col)?;
         }
@@ -631,12 +634,23 @@ pub(crate) fn deposit_fields(e: &NewBlockTxEvent) -> (Option<String>, Option<Str
                 Some(Value::Principal(p)) => Some(p.to_string()),
                 _ => None,
             },
-            match t.data_map.get("amount") {
+            // deposit-stx prints `amount`, deposit-ft `ft-amount`.
+            match t.data_map.get("amount").or_else(|| t.data_map.get("ft-amount")) {
                 Some(Value::UInt(n)) => Some(n.to_string()),
                 _ => None,
             },
         ),
         _ => (None, None),
+    }
+}
+/// The L1 token of a deposit print: None = STX, Some(l1-contract-id) = an FT/NFT.
+pub(crate) fn deposit_asset(e: &NewBlockTxEvent) -> Option<String> {
+    match e.contract_event.as_ref().map(|c| &c.value) {
+        Some(Value::Tuple(t)) => match t.data_map.get("l1-contract-id") {
+            Some(Value::Principal(p)) => Some(p.to_string()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 /// A successful batch-commit print from `contract`.

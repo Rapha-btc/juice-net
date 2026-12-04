@@ -338,7 +338,12 @@ block; ONE outbox for batches and claims (one nonce owner, signed bytes fsynced
 before broadcast, identical bytes on retry; a rejected claim is dropped and
 retried, never blocking batches); `is-leaf-spent` is checked before signing and
 the `claims` table never resets a key. Repeated failures (3+) log `JUICE-ALERT`.
-FT/NFT withdrawals: not auto-claimed yet (TODO); STX only.
+FT withdrawals (sBTC / USDCx, feat/juice-net-main): auto-claimed with
+`withdraw-ft-asset(<L1 token>, amount, recipient, id, height, none, none, root, leaf, siblings)`,
+using the MAPPED L1 token from `JUICE_L1_ASSET_MAP` (never the L2 copy), the
+FT proof path `/v2/withdrawal/ft/...`, and that asset's own daily cap
+(`get-daily-cap (some <L1 token>)`). An FT whose L2 token isn't in the map is
+never claimed. NFT withdrawals: TODO (not auto-claimed).
 
 Fee sweep: the L2 block producer (`JUICE_NODE_KEY_FILE`) collects L2 fees. Every
 `JUICE_FEE_SWEEP_SECS`, if its L2 balance ≥ `JUICE_FEE_SWEEP_MIN`, it withdraws

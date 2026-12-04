@@ -126,6 +126,55 @@ pub struct Claim {
     pub sender: String,
     pub wid: u64,
     pub amount: u128,
+    /// "stx" or "ft" (NFT: TODO).
+    pub kind: String,
+    /// FT: L2 token contract (for the L2 proof path).
+    pub asset_l2: Option<String>,
+    /// FT: L1 token contract the bridge pays (withdraw-ft-asset, daily cap).
+    pub asset_l1: Option<String>,
+}
+
+/// Which withdrawals auto-claim handles: STX, and FTs whose L1 token is known.
+pub fn claimable(kind: &str, asset_l2: &Option<String>, asset_l1: &Option<String>) -> bool {
+    match kind {
+        "stx" => true,
+        "ft" => asset_l2.is_some() && asset_l1.as_ref().map(|a| a.contains('.')).unwrap_or(false),
+        _ => false, // NFT: TODO
+    }
+}
+
+/// The bridge call that pays a claim: withdraw-stx, or withdraw-ft-asset with
+/// the MAPPED L1 token (never the L2 copy), memo none, mint-contract none.
+pub fn claim_call(c: &Claim, recipient: PrincipalData, root: Value, leaf: Value, siblings: Value) -> Result<(&'static str, Vec<Value>)> {
+    match c.kind.as_str() {
+        "stx" => Ok((
+            "withdraw-stx",
+            vec![Value::UInt(c.amount), Value::Principal(recipient), Value::UInt(c.wid as u128), Value::UInt(c.height as u128), root, leaf, siblings],
+        )),
+        "ft" => {
+            let l1 = c.asset_l1.as_deref().ok_or("ft claim without L1 token")?;
+            let token = PrincipalData::parse(l1).map_err(|e| e.to_string())?;
+            if !matches!(token, PrincipalData::Contract(_)) {
+                return Err("L1 token must be a contract principal".into());
+            }
+            Ok((
+                "withdraw-ft-asset",
+                vec![
+                    Value::Principal(token),
+                    Value::UInt(c.amount),
+                    Value::Principal(recipient),
+                    Value::UInt(c.wid as u128),
+                    Value::UInt(c.height as u128),
+                    Value::none(),
+                    Value::none(),
+                    root,
+                    leaf,
+                    siblings,
+                ],
+            ))
+        }
+        k => Err(format!("auto-claim does not handle {} withdrawals", k).into()),
+    }
 }
 
 pub fn claim_key(height: u64, sender: &str, wid: u64) -> String {
@@ -137,8 +186,8 @@ pub fn track(s: &Store, rows: &[Claim]) -> Result<usize> {
     let mut n = 0;
     for c in rows {
         n += s.db.execute(
-            "INSERT OR IGNORE INTO claims(key,height,sender,wid,amount,state) VALUES (?1,?2,?3,?4,?5,'pending')",
-            params![c.key, c.height as i64, c.sender, c.wid as i64, c.amount.to_string()],
+            "INSERT OR IGNORE INTO claims(key,height,sender,wid,amount,state,kind,asset_l2,asset_l1) VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8)",
+            params![c.key, c.height as i64, c.sender, c.wid as i64, c.amount.to_string(), c.kind, c.asset_l2, c.asset_l1],
         )?;
     }
     Ok(n)
@@ -146,7 +195,7 @@ pub fn track(s: &Store, rows: &[Claim]) -> Result<usize> {
 
 pub fn due(s: &Store, now: u64, limit: u32) -> Result<Vec<Claim>> {
     let mut st = s.db.prepare(
-        "SELECT key,height,sender,wid,amount FROM claims WHERE state='pending' AND next_try<=?1 ORDER BY height, wid LIMIT ?2",
+        "SELECT key,height,sender,wid,amount,COALESCE(kind,'stx'),asset_l2,asset_l1 FROM claims WHERE state='pending' AND next_try<=?1 ORDER BY height, wid LIMIT ?2",
     )?;
     let rows = st
         .query_map(params![now as i64, limit], |r| {
@@ -156,6 +205,9 @@ pub fn due(s: &Store, now: u64, limit: u32) -> Result<Vec<Claim>> {
                 sender: r.get(2)?,
                 wid: r.get::<_, i64>(3)? as u64,
                 amount: r.get::<_, String>(4)?.parse().unwrap_or(0),
+                kind: r.get(5)?,
+                asset_l2: r.get(6)?,
+                asset_l1: r.get(7)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -264,10 +316,23 @@ pub fn address_of(sk: &StacksPrivateKey, mainnet: bool) -> StacksAddress {
         .expect("address from key")
 }
 
-/// The L2 proof (same JSON as GET /v2/withdrawal/stx/...): (root, leaf, siblings, batch id once batched).
+/// L2 proof path: STX, or FT by its L2 token contract (the node maps the leaf to the L1 token).
+pub fn proof_path(c: &Claim) -> Result<String> {
+    match c.kind.as_str() {
+        "stx" => Ok(format!("/v2/withdrawal/stx/{}/{}/{}/{}", c.height, c.sender, c.wid, c.amount)),
+        "ft" => {
+            let l2 = c.asset_l2.as_ref().ok_or("ft claim without L2 token")?;
+            let (addr, name) = l2.split_once('.').ok_or("bad L2 token contract")?;
+            Ok(format!("/v2/withdrawal/ft/{}/{}/{}/{}/{}/{}", c.height, c.sender, c.wid, addr, name, c.amount))
+        }
+        k => Err(format!("auto-claim does not handle {} withdrawals", k).into()),
+    }
+}
+
+/// The L2 proof (same JSON as GET /v2/withdrawal/...): (root, leaf, siblings, batch id once batched).
 fn l2_proof(client: &reqwest::blocking::Client, l2: &str, c: &Claim) -> Result<(Value, Value, Value, Option<u64>)> {
     let j: serde_json::Value = client
-        .get(format!("{}/v2/withdrawal/stx/{}/{}/{}/{}", l2, c.height, c.sender, c.wid, c.amount))
+        .get(format!("{}{}", l2, proof_path(c)?))
         .send()?
         .error_for_status()?
         .json()?;
@@ -370,8 +435,17 @@ pub fn claim_tick(
         let (rows, scanned_to) = ix.lock().unwrap().withdrawals_after(after, 500)?;
         let claims: Vec<Claim> = rows
             .into_iter()
-            .filter(|w| w.kind == "stx")
-            .map(|w| Claim { key: claim_key(w.height, &w.sender, w.withdrawal_id), height: w.height, sender: w.sender, wid: w.withdrawal_id, amount: w.amount })
+            .filter(|w| claimable(&w.kind, &w.asset_contract, &w.l1_asset_contract))
+            .map(|w| Claim {
+                key: claim_key(w.height, &w.sender, w.withdrawal_id),
+                height: w.height,
+                sender: w.sender,
+                wid: w.withdrawal_id,
+                amount: w.amount,
+                kind: w.kind,
+                asset_l2: w.asset_contract,
+                asset_l1: w.l1_asset_contract,
+            })
             .collect();
         let s = shared.lock().unwrap();
         let n = track(&s, &claims)?;
@@ -444,7 +518,13 @@ pub fn claim_tick(
             }
             Step::Ready => {}
         }
-        let daily = l1_read(client, l1, &bridge, "get-daily-cap", &[Value::none()])?;
+        // Per-asset cap: none = STX, (some <L1 token>) = that FT.
+        let cap_asset = match c.kind.as_str() {
+            "ft" => Value::some(Value::Principal(PrincipalData::parse(c.asset_l1.as_deref().unwrap_or("")).map_err(|e| e.to_string())?))
+                .map_err(|e| e.to_string())?,
+            _ => Value::none(),
+        };
+        let daily = l1_read(client, l1, &bridge, "get-daily-cap", &[cap_asset])?;
         let cap = tuple_get(&daily, "cap").and_then(|v| opt_u128(&v));
         let used = tuple_get(&daily, "used-today").and_then(|v| as_u128(&v)).unwrap_or(0);
         match cap_check(cap, used, c.amount) {
@@ -454,7 +534,7 @@ pub fn claim_tick(
                 continue;
             }
             Cap::NoCap => {
-                error!("JUICE-ALERT bridge has no STX daily cap set; withdrawals cannot be paid"; "claim" => &c.key);
+                error!("JUICE-ALERT bridge has no daily cap set for this asset; withdrawals cannot be paid"; "claim" => &c.key, "asset" => c.asset_l1.as_deref().unwrap_or("STX"));
                 shared.lock().unwrap().db.execute("UPDATE claims SET next_try=?2 WHERE key=?1", params![c.key, (now_secs() + 3600) as i64])?;
                 continue;
             }
@@ -462,28 +542,20 @@ pub fn claim_tick(
         }
         // 3. sign, fsync, hand to the committer for broadcast
         let recipient = PrincipalData::parse(&c.sender).map_err(|e| e.to_string())?;
-        let args = vec![
-            Value::UInt(c.amount),
-            Value::Principal(recipient),
-            Value::UInt(c.wid as u128),
-            Value::UInt(c.height as u128),
-            root,
-            leaf.clone(),
-            siblings,
-        ];
+        let (function, args) = claim_call(&c, recipient, root, leaf.clone(), siblings)?;
         let miner = address_of(signer_sk, mainnet).to_string();
         let (_, nonce) = account(client, l1, &miner)?;
         let mut burn_cfg = config.burnchain.clone();
         burn_cfg.chain_id = if mainnet { 1 } else { 0x80000000 };
         let builder = DirectCommitter { config: burn_cfg };
-        let draft = builder.make_bridge_call(signer_sk, nonce, 3000, "withdraw-stx", args.clone()).map_err(|e| format!("{:?}", e))?;
+        let draft = builder.make_bridge_call(signer_sk, nonce, 3000, function, args.clone()).map_err(|e| format!("{:?}", e))?;
         let size = draft.serialize_to_vec().len() as u64;
         let fee = env("JUICE_CLAIM_FEE_FLOOR", "10000").parse::<u64>()?.max(size);
         let cap_fee = env("JUICE_CLAIM_FEE_CAP", "100000").parse::<u64>()?;
         if fee > cap_fee {
             return Err("claim fee exceeds JUICE_CLAIM_FEE_CAP".into());
         }
-        let tx = builder.make_bridge_call(signer_sk, nonce, fee, "withdraw-stx", args).map_err(|e| format!("{:?}", e))?;
+        let tx = builder.make_bridge_call(signer_sk, nonce, fee, function, args).map_err(|e| format!("{:?}", e))?;
         let p = Outbox {
             batch_id: 0,
             txid: tx.txid().to_string(),
@@ -717,7 +789,7 @@ mod tests {
     #[test]
     fn claims_are_tracked_once_and_never_reset() {
         let s = store();
-        let c = Claim { key: claim_key(5, "SP1", 0), height: 5, sender: "SP1".into(), wid: 0, amount: 100 };
+        let c = Claim { key: claim_key(5, "SP1", 0), height: 5, sender: "SP1".into(), wid: 0, amount: 100, kind: "stx".into(), asset_l2: None, asset_l1: None };
         assert_eq!(track(&s, &[c.clone(), c.clone()]).unwrap(), 1);
         set_state(&s, &c.key, "claimed", Some("ab")).unwrap();
         assert_eq!(track(&s, &[c.clone()]).unwrap(), 0);
@@ -727,11 +799,63 @@ mod tests {
     #[test]
     fn retry_backs_off_and_counts() {
         let s = store();
-        let c = Claim { key: claim_key(6, "SP2", 1), height: 6, sender: "SP2".into(), wid: 1, amount: 1 };
+        let c = Claim { key: claim_key(6, "SP2", 1), height: 6, sender: "SP2".into(), wid: 1, amount: 1, kind: "stx".into(), asset_l2: None, asset_l1: None };
         track(&s, &[c.clone()]).unwrap();
         assert_eq!(due(&s, now_secs(), 5).unwrap().len(), 1);
         assert_eq!(retry_later(&s, &c.key, 600, "test").unwrap(), 1);
         assert!(due(&s, now_secs(), 5).unwrap().is_empty());
         assert_eq!(due(&s, now_secs() + 601, 5).unwrap().len(), 1);
+    }
+
+    const L2: &str = "SPXZZE18W5CB42N8V353MNYT6Z62DVN2T1R2Z55B.sbtc-l2";
+    const L1: &str = "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token";
+    const ME: &str = "SP3CP58H6VHKXZN6TSDJBWQRYKPXBPV1N0NEJWY1T";
+
+    fn ft(l2: Option<&str>, l1: Option<&str>) -> Claim {
+        Claim { key: claim_key(9, ME, 2), height: 9, sender: ME.into(), wid: 2, amount: 50_000, kind: "ft".into(), asset_l2: l2.map(|s| s.into()), asset_l1: l1.map(|s| s.into()) }
+    }
+
+    #[test]
+    fn ft_withdrawals_are_claimable_only_with_a_mapped_l1_token() {
+        assert!(claimable("stx", &None, &None));
+        assert!(claimable("ft", &Some(L2.into()), &Some(L1.into())));
+        assert!(!claimable("ft", &Some(L2.into()), &None), "unmapped FT: never claimed");
+        assert!(!claimable("ft", &None, &Some(L1.into())));
+        assert!(!claimable("nft", &Some(L2.into()), &Some(L1.into())), "NFT: TODO");
+    }
+
+    #[test]
+    fn ft_proof_path_uses_the_l2_token() {
+        assert_eq!(proof_path(&ft(Some(L2), Some(L1))).unwrap(), format!("/v2/withdrawal/ft/9/{}/2/SPXZZE18W5CB42N8V353MNYT6Z62DVN2T1R2Z55B/sbtc-l2/50000", ME));
+        assert!(proof_path(&ft(None, Some(L1))).is_err());
+    }
+
+    #[test]
+    fn ft_claim_pays_with_the_mapped_l1_token_never_the_l2_one() {
+        let me = PrincipalData::parse(ME).unwrap();
+        let (f, args) = claim_call(&ft(Some(L2), Some(L1)), me.clone(), Value::UInt(1), Value::UInt(2), Value::UInt(3)).unwrap();
+        assert_eq!(f, "withdraw-ft-asset");
+        assert_eq!(args.len(), 10);
+        assert_eq!(args[0], Value::Principal(PrincipalData::parse(L1).unwrap()));
+        assert_ne!(args[0], Value::Principal(PrincipalData::parse(L2).unwrap()));
+        assert_eq!(args[1], Value::UInt(50_000));
+        assert_eq!(args[2], Value::Principal(me.clone()));
+        assert_eq!(args[3], Value::UInt(2));
+        assert_eq!(args[4], Value::UInt(9));
+        assert_eq!(args[5], Value::none());
+        assert_eq!(args[6], Value::none());
+        assert!(claim_call(&ft(Some(L2), Some(ME)), me.clone(), Value::UInt(1), Value::UInt(2), Value::UInt(3)).is_err(), "L1 token must be a contract");
+        let (f, args) = claim_call(&Claim { kind: "stx".into(), asset_l2: None, asset_l1: None, ..ft(None, None) }, me, Value::UInt(1), Value::UInt(2), Value::UInt(3)).unwrap();
+        assert_eq!((f, args.len()), ("withdraw-stx", 7));
+    }
+
+    #[test]
+    fn ft_claims_track_and_reload_their_assets() {
+        let s = store();
+        let c = ft(Some(L2), Some(L1));
+        assert_eq!(track(&s, &[c.clone()]).unwrap(), 1);
+        assert_eq!(track(&s, &[c.clone()]).unwrap(), 0, "never reset");
+        let due = due(&s, u64::MAX / 2, 10).unwrap();
+        assert_eq!(due, vec![c]);
     }
 }
